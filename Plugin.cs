@@ -41,13 +41,13 @@ public sealed class Plugin : IDalamudPlugin
     internal CompanyAlias? GetTargetCompany() => Targets.Target is IPlayerCharacter target
         ? CompanyContext.ReadCharacter(target) : null;
 
-    internal PlayerCompanyAlias? GetPlayerCompanyEditorTarget(bool self)
+    internal PlayerAlias? GetLocalAliasTarget()
     {
-        var player = self ? Objects.LocalPlayer : Targets.Target as IPlayerCharacter;
+        var player = Objects.LocalPlayer;
         if (player == null || !player.HomeWorld.IsValid)
             return null;
 
-        return new PlayerCompanyAlias(player.Name.TextValue, player.HomeWorld.Value.Name.ExtractText(), "", "");
+        return new PlayerAlias(player.Name.TextValue, player.HomeWorld.Value.Name.ExtractText(), "");
     }
 
     internal PlayerAlias? GetTargetForAlias()
