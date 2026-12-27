@@ -17,7 +17,7 @@ internal sealed class TextMask(string name, string world, uint worldId, ulong ob
         .Distinct(StringComparer.Ordinal).Select(Encoding.UTF8.GetBytes).ToArray();
 
     public Configuration Config { get; } = config;
-    public CompanyMasks Companies { get; } = new(config.CompanyAliases);
+    public CompanyMasks Companies { get; } = new(config.CompanyAliases, config.PlayerCompanyAliases);
     public ulong ObjectId { get; } = objectId;
     public string Name { get; } = name;
     public string World { get; } = world;

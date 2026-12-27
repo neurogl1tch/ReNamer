@@ -7,11 +7,13 @@ namespace ReNamer;
 internal sealed class CompanyMasks
 {
     private readonly CompanyAlias[] rules;
+    private readonly PlayerCompanyAlias[] personalRules;
     private readonly byte[][] tokens;
 
-    public CompanyMasks(CompanyAlias[]? entries)
+    public CompanyMasks(CompanyAlias[]? entries, PlayerCompanyAlias[]? personalEntries = null)
     {
         rules = (entries ?? []).OfType<CompanyAlias>().Where(IsValid).ToArray();
+        personalRules = (personalEntries ?? []).OfType<PlayerCompanyAlias>().Where(IsValid).ToArray();
         tokens = rules.SelectMany(rule => new[] { rule.Name, rule.Tag })
             .Where(value => value.Length != 0).Distinct(StringComparer.Ordinal)
             .Select(Encoding.UTF8.GetBytes).ToArray();
@@ -39,7 +41,42 @@ internal sealed class CompanyMasks
         return false;
     }
 
-    public bool HasRules => rules.Length != 0;
+    public bool HasPersonalRules => personalRules.Length != 0;
+    public bool HasRules => rules.Length != 0 || HasPersonalRules;
+
+    public CompanyAlias? FindForPlayer(CompanyAlias source, string playerName)
+    {
+        var shared = Find(source.HomeWorld, source.Tag, source.Name);
+        var personal = FindPersonal(playerName, source.HomeWorld);
+        if (personal == null)
+            return shared;
+
+        return source with
+        {
+            DisplayName = personal.DisplayName.Length != 0 ? personal.DisplayName : shared?.DisplayName ?? "",
+            DisplayTag = personal.DisplayTag.Length != 0 ? personal.DisplayTag : shared?.DisplayTag ?? "",
+        };
+    }
+
+    public string? FindTagForPlayer(string tag, string playerName, string world)
+    {
+        var personal = FindPersonal(playerName, world);
+        return personal is { DisplayTag.Length: > 0 } ? personal.DisplayTag : Find(world, tag)?.DisplayTag;
+    }
+
+    private PlayerCompanyAlias? FindPersonal(string playerName, string world)
+    {
+        foreach (var rule in personalRules)
+        {
+            if (SamePlayer(rule, playerName, world))
+                return rule;
+        }
+
+        return null;
+    }
+
+    public static bool SamePlayer(PlayerCompanyAlias rule, string name, string world) =>
+        rule.PlayerName == name && string.Equals(rule.HomeWorld, world, StringComparison.OrdinalIgnoreCase);
 
     public CompanyAlias? Find(string homeWorld, string tag, string? name = null)
     {
@@ -63,6 +100,13 @@ internal sealed class CompanyMasks
         IsField(rule.DisplayName, allowEmpty: true) && IsField(rule.DisplayTag, allowEmpty: true) &&
         (rule.DisplayName.Length != 0 || rule.DisplayTag.Length != 0) &&
         (rule.DisplayName.Length == 0 || rule.Name.Length != 0);
+
+    public static bool IsValid(PlayerCompanyAlias rule) =>
+        IsField(rule.PlayerName) && rule.PlayerName.IndexOf(' ') is > 0 &&
+        rule.PlayerName.IndexOf(' ') < rule.PlayerName.Length - 1 &&
+        rule.PlayerName.IndexOf(' ') == rule.PlayerName.LastIndexOf(' ') && IsField(rule.HomeWorld) &&
+        IsField(rule.DisplayName, allowEmpty: true) && IsField(rule.DisplayTag, allowEmpty: true) &&
+        (rule.DisplayName.Length != 0 || rule.DisplayTag.Length != 0);
 
     private static bool IsField(string? value, bool allowEmpty = false) =>
         value != null && value.Length <= 128 && (allowEmpty || value.Length != 0) &&

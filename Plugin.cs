@@ -41,6 +41,15 @@ public sealed class Plugin : IDalamudPlugin
     internal CompanyAlias? GetTargetCompany() => Targets.Target is IPlayerCharacter target
         ? CompanyContext.ReadCharacter(target) : null;
 
+    internal PlayerCompanyAlias? GetPlayerCompanyEditorTarget(bool self)
+    {
+        var player = self ? Objects.LocalPlayer : Targets.Target as IPlayerCharacter;
+        if (player == null || !player.HomeWorld.IsValid)
+            return null;
+
+        return new PlayerCompanyAlias(player.Name.TextValue, player.HomeWorld.Value.Name.ExtractText(), "", "");
+    }
+
     internal PlayerAlias? GetTargetForAlias()
     {
         if (Targets.Target is not IPlayerCharacter target ||
@@ -152,10 +161,10 @@ public sealed class Plugin : IDalamudPlugin
 
             if (current.Companies.HasRules && handler.PlayerCharacter is { } member &&
                 handler.InfoView.FreeCompanyTag.TextValue is { Length: > 0 } tag &&
-                current.Companies.HasTag(tag) && member.HomeWorld.IsValid &&
-                current.Companies.Find(member.HomeWorld.Value.Name.ExtractText(), tag) is { } company &&
-                company.DisplayTag.Length != 0)
-                handler.FreeCompanyTagParts.Text = new SeStringBuilder().AddText(company.DisplayTag).Build();
+                (current.Companies.HasPersonalRules || current.Companies.HasTag(tag)) && member.HomeWorld.IsValid &&
+                current.Companies.FindTagForPlayer(tag, member.Name.TextValue,
+                    member.HomeWorld.Value.Name.ExtractText()) is { Length: > 0 } displayTag)
+                handler.FreeCompanyTagParts.Text = new SeStringBuilder().AddText(displayTag).Build();
         }
     }
 

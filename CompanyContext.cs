@@ -33,14 +33,21 @@ internal sealed unsafe class CompanyContext(IObjectTable objects, IDataManager d
             ? null : new CompanyAlias(name, world.Name.ExtractText(), tag, "", "");
     }
 
-    public CompanyAlias? ReadInspect()
+    public static bool IsInspectActive()
+    {
+        var inspect = AgentInspect.Instance();
+        return inspect != null && inspect->IsAgentActive() && !inspect->IsBuddyInspect && inspect->FreeCompany.Id != 0;
+    }
+
+    public (CompanyAlias Company, string PlayerName)? ReadInspect()
     {
         var inspect = AgentInspect.Instance();
         if (inspect == null || inspect->IsBuddyInspect || inspect->FreeCompany.Id == 0 ||
             objects.SearchByEntityId(inspect->CurrentEntityId) is not IPlayerCharacter character)
             return null;
 
-        return ReadCharacter(character, inspect->FreeCompany.GuildName.ToString());
+        var company = ReadCharacter(character, inspect->FreeCompany.GuildName.ToString());
+        return company == null ? null : (company, character.Name.TextValue);
     }
 
     public static CompanyAlias? ReadCharacter(IPlayerCharacter player, string name = "")

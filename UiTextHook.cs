@@ -74,7 +74,8 @@ internal sealed unsafe class UiTextHook : IDisposable
             {
                 var span = MemoryMarshal.CreateReadOnlySpanFromNullTerminated((byte*)text);
                 var matchPlayer = current.MightMatch(span);
-                var matchCompany = current.Config.OtherUi && current.Companies.MightMatch(span);
+                var matchCompany = current.Config.OtherUi && (current.Companies.MightMatch(span) ||
+                    (current.Companies.HasPersonalRules && CompanyContext.IsInspectActive()));
                 if ((matchPlayer || matchCompany) && IsInScope(node, current.Config, out var addonName))
                 {
                     if (matchCompany)
@@ -131,15 +132,24 @@ internal sealed unsafe class UiTextHook : IDisposable
 
     private nint GetCompanyReplacement(ReadOnlySpan<byte> text, ReadOnlySpan<byte> addonName, CompanyMasks companies)
     {
-        CompanyAlias? source = null;
-        if (addonName.SequenceEqual("FreeCompanyProfile"u8))
-            source = companyContext.ReadProfile();
-        else if (addonName.SequenceEqual("FreeCompany"u8))
-            source = companyContext.ReadOwn();
-        else if (addonName.SequenceEqual("CharacterInspect"u8))
-            source = companyContext.ReadInspect();
+        CompanyAlias? rule;
+        if (addonName.SequenceEqual("CharacterInspect"u8))
+        {
+            var inspected = companyContext.ReadInspect();
+            rule = inspected is { } player ? companies.FindForPlayer(player.Company, player.PlayerName) : null;
+        }
+        else
+        {
+            // Окна компании не привязаны к конкретному участнику.
+            CompanyAlias? source = null;
+            if (addonName.SequenceEqual("FreeCompanyProfile"u8))
+                source = companyContext.ReadProfile();
+            else if (addonName.SequenceEqual("FreeCompany"u8))
+                source = companyContext.ReadOwn();
 
-        if (source == null || companies.Find(source.HomeWorld, source.Tag, source.Name) is not { } rule)
+            rule = source == null ? null : companies.Find(source.HomeWorld, source.Tag, source.Name);
+        }
+        if (rule == null)
             return 0;
 
         var bytes = CompanyMasks.Rewrite(text, rule);

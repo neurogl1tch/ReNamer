@@ -12,6 +12,9 @@ internal sealed class ConfigWindow(Plugin plugin) : Window("ReNamer")
     private CompanyAlias companyDraft = new("", "", "", "", "");
     private CompanyAlias? editingCompany;
     private string? companyStatus;
+    private PlayerCompanyAlias playerCompanyDraft = new("", "", "", "");
+    private PlayerCompanyAlias? editingPlayerCompany;
+    private string? playerCompanyStatus;
 
     public override void Draw()
     {
@@ -49,6 +52,7 @@ internal sealed class ConfigWindow(Plugin plugin) : Window("ReNamer")
         {
             ClearAliasEditor();
             ClearCompanyEditor();
+            ClearPlayerCompanyEditor();
             plugin.Apply(new Configuration());
         }
         else if (changed)
@@ -71,6 +75,98 @@ internal sealed class ConfigWindow(Plugin plugin) : Window("ReNamer")
             DrawPlayerAliases(plugin.Config);
         if (ImGui.CollapsingHeader("Псевдонимы FC"))
             DrawCompanyAliases(plugin.Config);
+        if (ImGui.CollapsingHeader("Персональные псевдонимы FC"))
+            DrawPlayerCompanyAliases(plugin.Config);
+    }
+
+    private void DrawPlayerCompanyAliases(Configuration config)
+    {
+        var rules = (config.PlayerCompanyAliases ?? []).OfType<PlayerCompanyAlias>().ToArray();
+        if (ImGui.Button("Мой персонаж##playerCompany"))
+            FillPlayerCompany(self: true);
+        ImGui.SameLine();
+        if (ImGui.Button("Из цели##playerCompany"))
+            FillPlayerCompany(self: false);
+        if (playerCompanyStatus != null)
+            ImGui.TextWrapped(playerCompanyStatus);
+
+        var player = playerCompanyDraft.PlayerName ?? "";
+        var world = playerCompanyDraft.HomeWorld ?? "";
+        var name = playerCompanyDraft.DisplayName ?? "";
+        var tag = playerCompanyDraft.DisplayTag ?? "";
+        ImGui.InputText("Имя персонажа##playerCompany", ref player, 129);
+        ImGui.InputText("Домашний мир##playerCompany", ref world, 65);
+        ImGui.InputText("Название FC у персонажа##playerCompany", ref name, 129);
+        ImGui.InputText("Тег FC у персонажа##playerCompany", ref tag, 129);
+        playerCompanyDraft = new PlayerCompanyAlias(player, world, name, tag);
+        var proposed = new PlayerCompanyAlias(player.Trim(), world.Trim(), name.Trim(), tag.Trim());
+        var duplicate = rules.Any(rule => rule != editingPlayerCompany &&
+            CompanyMasks.SamePlayer(rule, proposed.PlayerName, proposed.HomeWorld));
+
+        ImGui.BeginDisabled(duplicate || !CompanyMasks.IsValid(proposed));
+        if (ImGui.Button("Сохранить персональный псевдоним FC"))
+        {
+            rules = rules.Where(rule => rule != editingPlayerCompany).Append(proposed).ToArray();
+            config = config with { PlayerCompanyAliases = rules };
+            plugin.Apply(config);
+            ClearPlayerCompanyEditor();
+        }
+        ImGui.EndDisabled();
+        if (editingPlayerCompany != null)
+        {
+            ImGui.SameLine();
+            if (ImGui.Button("Отмена##playerCompany"))
+                ClearPlayerCompanyEditor();
+        }
+        if (duplicate)
+            ImGui.TextWrapped("Для этого персонажа уже есть правило. Нажмите «Изменить» в списке.");
+        ImGui.TextWrapped("Пустое поле берётся из общего правила FC или из игры.");
+
+        for (var index = 0; index < rules.Length; index++)
+        {
+            var rule = rules[index];
+            ImGui.PushID($"playerCompany{index}");
+            if (ImGui.SmallButton("Изменить"))
+            {
+                playerCompanyDraft = editingPlayerCompany = rule;
+                playerCompanyStatus = null;
+            }
+            ImGui.SameLine();
+            var remove = ImGui.SmallButton("Удалить");
+            ImGui.SameLine();
+            ImGui.TextUnformatted($"{rule.PlayerName}@{rule.HomeWorld} → {rule.DisplayName} {rule.DisplayTag}");
+            ImGui.PopID();
+
+            if (remove)
+            {
+                plugin.Apply(config with { PlayerCompanyAliases = rules.Where((_, position) => position != index).ToArray() });
+                if (editingPlayerCompany == rule)
+                    ClearPlayerCompanyEditor();
+                break;
+            }
+        }
+
+        void FillPlayerCompany(bool self)
+        {
+            var source = plugin.GetPlayerCompanyEditorTarget(self);
+            if (source == null)
+            {
+                playerCompanyStatus = self ? "Локальный персонаж недоступен." : "Выберите персонажа в игре.";
+                return;
+            }
+
+            editingPlayerCompany = rules.FirstOrDefault(rule =>
+                CompanyMasks.SamePlayer(rule, source.PlayerName, source.HomeWorld));
+            playerCompanyDraft = editingPlayerCompany ?? source;
+            playerCompanyStatus = null;
+        }
+    }
+
+    private void ClearPlayerCompanyEditor()
+    {
+        playerCompanyDraft = new PlayerCompanyAlias("", "", "", "");
+        editingPlayerCompany = null;
+        playerCompanyStatus = null;
     }
 
     private void DrawCompanyAliases(Configuration config)
