@@ -1,10 +1,20 @@
 # ReNamer
 
-Автор проекта — **neurogl1tch**.
+By **neurogl1tch**.
+
+## English
+
+ReNamer is a FFXIV Dalamud plugin for stream and screenshot privacy. It replaces the character names, home world, Free Company labels, and pet owner names you choose to mask on your screen. The game still uses real names for actions such as whispers, and other players see the original information. Open `/renamer` to configure it. Masking starts disabled.
+
+To install, add the [ReNamer repository URL](https://raw.githubusercontent.com/neurogl1tch/ReNamer/main/repo.json) under **Dalamud Settings → Experimental → Custom Plugin Repositories**. Save, then install **ReNamer** from the plugin installer.
+
+## Русский
+
+ReNamer — плагин для FFXIV и Dalamud, который помогает скрывать данные на стримах и скриншотах. Он подменяет на твоём экране имена выбранных персонажей, домашний мир, названия и теги FC и имена владельцев питомцев. Игра продолжает использовать настоящие имена для действий вроде личных сообщений, а другие игроки видят исходные данные. Настройки открываются командой `/renamer`. После установки маскировка выключена.
+
+Для установки добавь [URL репозитория ReNamer](https://raw.githubusercontent.com/neurogl1tch/ReNamer/main/repo.json) в **Dalamud Settings → Experimental → Custom Plugin Repositories**. Сохрани настройки, затем установи **ReNamer** из списка плагинов.
 
 Интерфейс по умолчанию открывается на английском. Для русского языка откройте `/renamer` и выберите **Language → Русский**. Выбор сохраняется в настройках.
-
-Клиентский dev-плагин для FFXIV Dawntrail 7.x. Маскирует имя локального персонажа и название его домашнего мира для стримов и скриншотов. Другие игроки по-прежнему видят настоящее имя. После первой установки маскировка выключена.
 
 ## Архитектура
 
