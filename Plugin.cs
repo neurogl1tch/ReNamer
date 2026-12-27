@@ -23,12 +23,16 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] private static IGameInteropProvider Interop { get; set; } = null!;
     [PluginService] private static ITargetManager Targets { get; set; } = null!;
     [PluginService] private static IDataManager Data { get; set; } = null!;
+    [PluginService] private static IAddonLifecycle Addons { get; set; } = null!;
+    [PluginService] private static IGameGui GameGui { get; set; } = null!;
+    [PluginService] private static IPartyList Party { get; set; } = null!;
 
     private static readonly string[] CommandNames = ["/renamer", "/namemask", "/nm"];
     private readonly Dictionary<string, CommandInfo> registeredCommands = new(StringComparer.Ordinal);
     private readonly WindowSystem windows = new("ReNamer");
     private readonly ConfigWindow configWindow;
     private readonly UiTextHook? uiHook;
+    private readonly PartyListMask? partyListMask;
     private readonly CompanyContext companyContext;
     private volatile TextMask? mask;
     private volatile Configuration config = new();
@@ -69,6 +73,7 @@ public sealed class Plugin : IDalamudPlugin
         try
         {
             uiHook = new UiTextHook(Interop, Framework, Log, companyContext, Objects, Targets);
+            partyListMask = new PartyListMask(Addons, GameGui, Objects, Party, Log, uiHook);
         }
         catch (Exception exception)
         {
@@ -144,6 +149,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         mask = value;
         uiHook?.SetMask(value);
+        partyListMask?.SetMask(value);
         NamePlates.RequestRedraw();
     }
 
@@ -224,7 +230,14 @@ public sealed class Plugin : IDalamudPlugin
         mask = null;
         try
         {
-            uiHook?.Dispose();
+            try
+            {
+                partyListMask?.Dispose();
+            }
+            finally
+            {
+                uiHook?.Dispose();
+            }
             NamePlates.RequestRedraw();
         }
         finally

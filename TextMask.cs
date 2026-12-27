@@ -98,12 +98,56 @@ internal sealed class TextMask(string name, string world, uint worldId, ulong ob
     }
 
     public static SeString? RewritePetOwner(SeString source, PlayerAlias owner)
+        => RewriteTextPayloads(source, text => RewritePetOwner(text, owner));
+
+    internal static SeString? RewritePartyLabel(SeString source, PlayerAlias? member, TextMask current)
+    {
+        PlayerAlias[] names = [];
+        if (member != null)
+        {
+            var split = member.Name.IndexOf(' ');
+            if (split > 0 && split < member.Name.Length - 1)
+            {
+                var first = member.Name[..split];
+                var last = member.Name[(split + 1)..];
+                names =
+                [
+                    member,
+                    member with { Name = $"{first} {last[0]}." },
+                    member with { Name = $"{first[0]}. {last}" },
+                    member with { Name = $"{first[0]}. {last[0]}." },
+                ];
+            }
+            else
+            {
+                names = [member];
+            }
+        }
+
+        return RewriteTextPayloads(source, text =>
+        {
+            var label = text;
+            foreach (var name in names)
+            {
+                if (RewritePetOwner(text, name) is { } replaced)
+                {
+                    label = replaced;
+                    break;
+                }
+            }
+
+            return current.RewritePlain(label, matchName: false, worldNeedsMarker: false,
+                linkedAlias: null, allowQualifiedAliases: false) ?? (label != text ? label : null);
+        });
+    }
+
+    private static SeString? RewriteTextPayloads(SeString source, Func<string, string?> rewrite)
     {
         List<Payload>? output = null;
         for (var index = 0; index < source.Payloads.Count; index++)
         {
             var payload = source.Payloads[index];
-            if (payload is TextPayload { Text: { } text } && RewritePetOwner(text, owner) is { } replacement)
+            if (payload is TextPayload { Text: { } text } && rewrite(text) is { } replacement)
             {
                 output ??= source.Payloads.Take(index).ToList();
                 payload = new TextPayload(replacement);

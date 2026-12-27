@@ -115,7 +115,7 @@ internal sealed unsafe class UiTextHook : IDisposable
         var name = addon->Name;
         var zero = name.IndexOf((byte)0);
         addonName = zero < 0 ? name : name[..zero];
-        if (addonName.SequenceEqual("_NamePlate"u8) || addonName.StartsWith("ChatLog"u8) ||
+        if (addonName.SequenceEqual("_PartyList"u8) || addonName.SequenceEqual("_NamePlate"u8) || addonName.StartsWith("ChatLog"u8) ||
             addonName.StartsWith("ContextMenu"u8))
             return false;
 
@@ -125,7 +125,7 @@ internal sealed unsafe class UiTextHook : IDisposable
                 return false;
         }
 
-        var party = addonName.SequenceEqual("_PartyList"u8) || addonName.StartsWith("_AllianceList"u8) ||
+        var party = addonName.StartsWith("_AllianceList"u8) ||
             addonName.SequenceEqual("PartyMemberList"u8);
         return party ? config.Party : config.OtherUi;
     }
@@ -231,6 +231,10 @@ internal sealed unsafe class UiTextHook : IDisposable
             return (nint)buffer;
         }
     }
+
+    internal nint CachePartyLabel(byte[] bytes) => GetPersistentPointer(bytes);
+
+    internal void SetPartyLabel(AtkTextNode* node, CStringPointer text) => hook.Original(node, text);
 
     public void Dispose()
     {
