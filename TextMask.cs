@@ -17,6 +17,7 @@ internal sealed class TextMask(string name, string world, uint worldId, ulong ob
         .Distinct(StringComparer.Ordinal).Select(Encoding.UTF8.GetBytes).ToArray();
 
     public Configuration Config { get; } = config;
+    public CompanyMasks Companies { get; } = new(config.CompanyAliases);
     public ulong ObjectId { get; } = objectId;
     public string Name { get; } = name;
     public string World { get; } = world;
@@ -94,6 +95,51 @@ internal sealed class TextMask(string name, string world, uint worldId, ulong ob
         }
 
         return output == null ? null : new SeString(output);
+    }
+
+    public static SeString? RewritePetOwner(SeString source, PlayerAlias owner)
+    {
+        List<Payload>? output = null;
+        for (var index = 0; index < source.Payloads.Count; index++)
+        {
+            var payload = source.Payloads[index];
+            if (payload is TextPayload { Text: { } text } && RewritePetOwner(text, owner) is { } replacement)
+            {
+                output ??= source.Payloads.Take(index).ToList();
+                payload = new TextPayload(replacement);
+            }
+            output?.Add(payload);
+        }
+
+        return output == null ? null : new SeString(output);
+    }
+
+    public static string? RewritePetOwner(string text, PlayerAlias owner)
+    {
+        if (owner.Name == owner.Alias || owner.Name.Length == 0)
+            return null;
+
+        var offset = 0;
+        while (offset < text.Length)
+        {
+            var index = text.IndexOf(owner.Name, offset, StringComparison.Ordinal);
+            if (index < 0)
+                return null;
+
+            var end = index + owner.Name.Length;
+            var tail = text.AsSpan(end);
+            var possessive = tail.Length >= 2 && tail[0] is '\'' or '’' && tail[1] == 's' &&
+                (tail.Length == 2 || !IsWord(tail[2]));
+            if ((index == 0 || !IsWord(text[index - 1])) &&
+                (tail.IsEmpty || !IsWord(tail[0]) || possessive) &&
+                (!TryGetWorldSuffix(tail, out var world) ||
+                    Matches(world, owner.HomeWorld, StringComparison.OrdinalIgnoreCase)))
+                return string.Concat(text.AsSpan(0, index), owner.Alias, tail);
+
+            offset = end;
+        }
+
+        return null;
     }
 
     public string? RewritePlain(string text, bool matchName = true, bool worldNeedsMarker = false) =>

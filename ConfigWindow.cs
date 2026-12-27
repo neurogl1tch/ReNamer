@@ -9,6 +9,9 @@ internal sealed class ConfigWindow(Plugin plugin) : Window("ReNamer")
     private string playerWorld = "";
     private string playerAlias = "";
     private PlayerAlias? editing;
+    private CompanyAlias companyDraft = new("", "", "", "", "");
+    private CompanyAlias? editingCompany;
+    private string? companyStatus;
 
     public override void Draw()
     {
@@ -45,6 +48,7 @@ internal sealed class ConfigWindow(Plugin plugin) : Window("ReNamer")
         if (ImGui.Button("Сбросить настройки"))
         {
             ClearAliasEditor();
+            ClearCompanyEditor();
             plugin.Apply(new Configuration());
         }
         else if (changed)
@@ -65,7 +69,107 @@ internal sealed class ConfigWindow(Plugin plugin) : Window("ReNamer")
 
         if (ImGui.CollapsingHeader("Псевдонимы других игроков"))
             DrawPlayerAliases(plugin.Config);
+        if (ImGui.CollapsingHeader("Псевдонимы FC"))
+            DrawCompanyAliases(plugin.Config);
     }
+
+    private void DrawCompanyAliases(Configuration config)
+    {
+        if (ImGui.Button("Моя FC"))
+            FillCompany(plugin.GetOwnCompany(), "Данные своей FC недоступны.");
+        ImGui.SameLine();
+        if (ImGui.Button("FC цели"))
+            FillCompany(plugin.GetTargetCompany(), "Выберите персонажа с FC.");
+        ImGui.SameLine();
+        if (ImGui.Button("Из профиля FC"))
+            FillCompany(plugin.GetOpenCompanyProfile(), "Откройте профиль нужной FC.");
+        if (companyStatus != null)
+            ImGui.TextWrapped(companyStatus);
+
+        var name = companyDraft.Name ?? "";
+        var world = companyDraft.HomeWorld ?? "";
+        var tag = companyDraft.Tag ?? "";
+        var displayName = companyDraft.DisplayName ?? "";
+        var displayTag = companyDraft.DisplayTag ?? "";
+        ImGui.InputText("Текущее название FC", ref name, 129);
+        ImGui.InputText("Мир FC", ref world, 65);
+        ImGui.InputText("Текущий тег FC", ref tag, 65);
+        ImGui.InputText("Новое название FC", ref displayName, 129);
+        ImGui.InputText("Новый тег FC", ref displayTag, 65);
+        companyDraft = new CompanyAlias(name, world, tag, displayName, displayTag);
+        var proposed = new CompanyAlias(name.Trim(), world.Trim(), tag.Trim(), displayName.Trim(), displayTag.Trim());
+        var companies = (config.CompanyAliases ?? []).OfType<CompanyAlias>().ToArray();
+        var duplicate = companies.Any(item => item != editingCompany && SameCompany(item, proposed));
+
+        ImGui.BeginDisabled(duplicate || !CompanyMasks.IsValid(proposed));
+        if (ImGui.Button("Сохранить псевдоним FC"))
+        {
+            companies = companies.Where(item => item != editingCompany).Append(proposed).ToArray();
+            config = config with { CompanyAliases = companies };
+            plugin.Apply(config);
+            ClearCompanyEditor();
+        }
+        ImGui.EndDisabled();
+        if (editingCompany != null)
+        {
+            ImGui.SameLine();
+            if (ImGui.Button("Отмена##company"))
+                ClearCompanyEditor();
+        }
+        if (duplicate)
+            ImGui.TextWrapped("Для этого тега и мира уже есть правило. Нажмите «Изменить» в списке.");
+        ImGui.TextWrapped("Пустое новое поле сохраняет исходное название или тег.");
+
+        for (var index = 0; index < companies.Length; index++)
+        {
+            var entry = companies[index];
+            ImGui.PushID($"company{index}");
+            if (ImGui.SmallButton("Изменить"))
+            {
+                companyDraft = editingCompany = entry;
+                companyStatus = null;
+            }
+            ImGui.SameLine();
+            var remove = ImGui.SmallButton("Удалить");
+            ImGui.SameLine();
+            ImGui.TextUnformatted($"{entry.Name} «{entry.Tag}» @{entry.HomeWorld} → {entry.DisplayName} {entry.DisplayTag}");
+            ImGui.PopID();
+
+            if (remove)
+            {
+                plugin.Apply(config with { CompanyAliases = companies.Where((_, position) => position != index).ToArray() });
+                if (editingCompany == entry)
+                    ClearCompanyEditor();
+                break;
+            }
+        }
+
+        void FillCompany(CompanyAlias? source, string unavailable)
+        {
+            if (source == null)
+            {
+                companyStatus = unavailable;
+                return;
+            }
+
+            editingCompany = (config.CompanyAliases ?? []).OfType<CompanyAlias>()
+                .FirstOrDefault(item => SameCompany(item, source));
+            companyDraft = editingCompany ?? source;
+            if (source.Name.Length != 0)
+                companyDraft = companyDraft with { Name = source.Name };
+            companyStatus = null;
+        }
+    }
+
+    private void ClearCompanyEditor()
+    {
+        companyDraft = new CompanyAlias("", "", "", "", "");
+        editingCompany = null;
+        companyStatus = null;
+    }
+
+    private static bool SameCompany(CompanyAlias left, CompanyAlias right) =>
+        left.Tag == right.Tag && string.Equals(left.HomeWorld, right.HomeWorld, StringComparison.OrdinalIgnoreCase);
 
     private void DrawPlayerAliases(Configuration config)
     {

@@ -19,14 +19,21 @@ internal sealed unsafe class UiTextHook : IDisposable
     private readonly Hook<AtkTextNode.Delegates.SetText> hook;
     private readonly IFramework framework;
     private readonly IPluginLog log;
+    private readonly CompanyContext companyContext;
+    private readonly IObjectTable objects;
+    private readonly ITargetManager targets;
     private TextMask? mask;
     private bool reportedError;
     private bool reportedLimit;
 
-    public UiTextHook(IGameInteropProvider interop, IFramework framework, IPluginLog log)
+    public UiTextHook(IGameInteropProvider interop, IFramework framework, IPluginLog log,
+        CompanyContext companyContext, IObjectTable objects, ITargetManager targets)
     {
         this.framework = framework;
         this.log = log;
+        this.companyContext = companyContext;
+        this.objects = objects;
+        this.targets = targets;
 
         // Игра хранит указатель после вызова SetText и после выгрузки плагина.
         // AppDomain удерживает ограниченный кэш между перезагрузками ReNamer.
@@ -66,8 +73,19 @@ internal sealed unsafe class UiTextHook : IDisposable
             try
             {
                 var span = MemoryMarshal.CreateReadOnlySpanFromNullTerminated((byte*)text);
-                if (current.MightMatch(span) && IsInScope(node, current.Config))
-                    replacement = GetReplacement(span, current);
+                var matchPlayer = current.MightMatch(span);
+                var matchCompany = current.Config.OtherUi && current.Companies.MightMatch(span);
+                if ((matchPlayer || matchCompany) && IsInScope(node, current.Config, out var addonName))
+                {
+                    if (matchCompany)
+                        replacement = GetCompanyReplacement(span, addonName, current.Companies);
+                    if (replacement == 0 && matchPlayer)
+                    {
+                        replacement = GetPetReplacement(span, addonName, current);
+                        if (replacement == 0)
+                            replacement = GetReplacement(span, current);
+                    }
+                }
             }
             catch (Exception exception)
             {
@@ -82,8 +100,9 @@ internal sealed unsafe class UiTextHook : IDisposable
         hook.Original(node, replacement == 0 ? text : (CStringPointer)(byte*)replacement);
     }
 
-    private static bool IsInScope(AtkTextNode* node, Configuration config)
+    private static bool IsInScope(AtkTextNode* node, Configuration config, out ReadOnlySpan<byte> addonName)
     {
+        addonName = default;
         var manager = RaptureAtkUnitManager.Instance();
         if (manager == null)
             return false;
@@ -94,7 +113,7 @@ internal sealed unsafe class UiTextHook : IDisposable
 
         var name = addon->Name;
         var zero = name.IndexOf((byte)0);
-        var addonName = zero < 0 ? name : name[..zero];
+        addonName = zero < 0 ? name : name[..zero];
         if (addonName.SequenceEqual("_NamePlate"u8) || addonName.StartsWith("ChatLog"u8) ||
             addonName.StartsWith("ContextMenu"u8))
             return false;
@@ -108,6 +127,41 @@ internal sealed unsafe class UiTextHook : IDisposable
         var party = addonName.SequenceEqual("_PartyList"u8) || addonName.StartsWith("_AllianceList"u8) ||
             addonName.SequenceEqual("PartyMemberList"u8);
         return party ? config.Party : config.OtherUi;
+    }
+
+    private nint GetCompanyReplacement(ReadOnlySpan<byte> text, ReadOnlySpan<byte> addonName, CompanyMasks companies)
+    {
+        CompanyAlias? source = null;
+        if (addonName.SequenceEqual("FreeCompanyProfile"u8))
+            source = companyContext.ReadProfile();
+        else if (addonName.SequenceEqual("FreeCompany"u8))
+            source = companyContext.ReadOwn();
+        else if (addonName.SequenceEqual("CharacterInspect"u8))
+            source = companyContext.ReadInspect();
+
+        if (source == null || companies.Find(source.HomeWorld, source.Tag, source.Name) is not { } rule)
+            return 0;
+
+        var bytes = CompanyMasks.Rewrite(text, rule);
+        return bytes == null ? 0 : GetPersistentPointer(bytes);
+    }
+
+    private nint GetPetReplacement(ReadOnlySpan<byte> text, ReadOnlySpan<byte> addonName, TextMask current)
+    {
+        var pet = addonName.SequenceEqual("_TargetCursor"u8) || addonName.SequenceEqual("_Tooltip"u8) ||
+            addonName.SequenceEqual("Tooltip"u8) ? targets.MouseOverTarget :
+            addonName.StartsWith("_TargetInfo"u8) ? targets.Target : null;
+        if (PetOwner.GetAlias(pet, objects, current) is not { } owner)
+            return 0;
+
+        // Подпись зависит от владельца, поэтому общий кэш исходных строк здесь не используется.
+        byte[]? bytes;
+        if (text.Contains((byte)2))
+            bytes = TextMask.RewritePetOwner(SeString.Parse(text), owner)?.Encode();
+        else
+            bytes = TextMask.RewritePetOwner(Encoding.UTF8.GetString(text), owner) is { } value
+                ? Encoding.UTF8.GetBytes(value) : null;
+        return bytes == null ? 0 : GetPersistentPointer(bytes);
     }
 
     private nint GetReplacement(ReadOnlySpan<byte> span, TextMask current)

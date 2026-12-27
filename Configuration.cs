@@ -15,6 +15,9 @@ public sealed record Configuration : IPluginConfiguration
     public bool Party { get; set; } = true;
     public bool OtherUi { get; set; } = true;
     public PlayerAlias[] PlayerAliases { get; set; } = [];
+    public CompanyAlias[] CompanyAliases { get; set; } = [];
 }
 
 public sealed record PlayerAlias(string Name, string HomeWorld, string Alias);
+
+public sealed record CompanyAlias(string Name, string HomeWorld, string Tag, string DisplayName, string DisplayTag);

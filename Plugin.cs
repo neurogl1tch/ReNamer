@@ -22,18 +22,24 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] private static IFramework Framework { get; set; } = null!;
     [PluginService] private static IGameInteropProvider Interop { get; set; } = null!;
     [PluginService] private static ITargetManager Targets { get; set; } = null!;
+    [PluginService] private static IDataManager Data { get; set; } = null!;
 
     private static readonly string[] CommandNames = ["/renamer", "/namemask", "/nm"];
     private readonly List<string> registeredCommands = [];
     private readonly WindowSystem windows = new("ReNamer");
     private readonly ConfigWindow configWindow;
     private readonly UiTextHook? uiHook;
+    private readonly CompanyContext companyContext;
     private volatile TextMask? mask;
     private volatile Configuration config = new();
     private volatile bool disposed;
 
     internal Configuration Config => config;
     internal bool UiHookAvailable => uiHook != null;
+    internal CompanyAlias? GetOwnCompany() => companyContext.ReadOwn();
+    internal CompanyAlias? GetOpenCompanyProfile() => companyContext.ReadProfile();
+    internal CompanyAlias? GetTargetCompany() => Targets.Target is IPlayerCharacter target
+        ? CompanyContext.ReadCharacter(target) : null;
 
     internal PlayerAlias? GetTargetForAlias()
     {
@@ -47,12 +53,13 @@ public sealed class Plugin : IDalamudPlugin
     public Plugin()
     {
         config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        companyContext = new CompanyContext(Objects, Data);
         configWindow = new ConfigWindow(this);
         windows.AddWindow(configWindow);
 
         try
         {
-            uiHook = new UiTextHook(Interop, Framework, Log);
+            uiHook = new UiTextHook(Interop, Framework, Log, companyContext, Objects, Targets);
         }
         catch (Exception exception)
         {
@@ -134,6 +141,21 @@ public sealed class Plugin : IDalamudPlugin
                 current.HasPlayerAlias(player.Name.TextValue) && player.HomeWorld.IsValid &&
                 current.FindPlayerAlias(player.Name.TextValue, player.HomeWorld.Value.Name.ExtractText()) is { } alias)
                 handler.Name = new SeStringBuilder().AddText(alias).Build();
+
+            if (PetOwner.GetAlias(handler.GameObject, Objects, current) is { } owner)
+            {
+                if (TextMask.RewritePetOwner(handler.Name, owner) is { } petName)
+                    handler.Name = petName;
+                if (TextMask.RewritePetOwner(handler.Title, owner) is { } petTitle)
+                    handler.Title = petTitle;
+            }
+
+            if (current.Companies.HasRules && handler.PlayerCharacter is { } member &&
+                handler.InfoView.FreeCompanyTag.TextValue is { Length: > 0 } tag &&
+                current.Companies.HasTag(tag) && member.HomeWorld.IsValid &&
+                current.Companies.Find(member.HomeWorld.Value.Name.ExtractText(), tag) is { } company &&
+                company.DisplayTag.Length != 0)
+                handler.FreeCompanyTagParts.Text = new SeStringBuilder().AddText(company.DisplayTag).Build();
         }
     }
 
