@@ -33,6 +33,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly ConfigWindow configWindow;
     private readonly UiTextHook? uiHook;
     private readonly PartyListMask? partyListMask;
+    private readonly SocialListMask? socialListMask;
     private readonly CompanyContext companyContext;
     private volatile TextMask? mask;
     private volatile Configuration config = new();
@@ -74,6 +75,7 @@ public sealed class Plugin : IDalamudPlugin
         {
             uiHook = new UiTextHook(Interop, Framework, Log, companyContext, Objects, Targets);
             partyListMask = new PartyListMask(Addons, GameGui, Objects, Party, Log, uiHook);
+            socialListMask = new SocialListMask(Addons, GameGui, Data, Log, uiHook);
         }
         catch (Exception exception)
         {
@@ -150,6 +152,7 @@ public sealed class Plugin : IDalamudPlugin
         mask = value;
         uiHook?.SetMask(value);
         partyListMask?.SetMask(value);
+        socialListMask?.SetMask(value);
         NamePlates.RequestRedraw();
     }
 
@@ -232,7 +235,14 @@ public sealed class Plugin : IDalamudPlugin
         {
             try
             {
-                partyListMask?.Dispose();
+                try
+                {
+                    socialListMask?.Dispose();
+                }
+                finally
+                {
+                    partyListMask?.Dispose();
+                }
             }
             finally
             {

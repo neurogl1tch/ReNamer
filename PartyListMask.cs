@@ -82,7 +82,7 @@ internal sealed unsafe class PartyListMask : IDisposable
                 cached.Node == (nint)node && cached.EntityId == entityId && source.SequenceEqual(cached.Source))
             {
                 if (!wasReplaced)
-                    text.SetPartyLabel(node, (CStringPointer)(byte*)cached.Replacement);
+                    text.SetLabel(node, (CStringPointer)(byte*)cached.Replacement);
                 continue;
             }
 
@@ -90,16 +90,16 @@ internal sealed unsafe class PartyListMask : IDisposable
             var alias = current == null ? null : Resolve(entityId, current);
             var replacement = current != null && (alias != null || current.MightMatch(source))
                 ? TextMask.RewritePartyLabel(SeString.Parse(source), alias, current) : null;
-            var pointer = replacement == null ? 0 : text.CachePartyLabel(replacement.Encode());
+            var pointer = replacement == null ? 0 : text.CacheLabel(replacement.Encode());
             if (current != null && pointer != 0)
             {
-                text.SetPartyLabel(node, (CStringPointer)(byte*)pointer);
+                text.SetLabel(node, (CStringPointer)(byte*)pointer);
                 rows[index] = new Row((nint)node, entityId, source.ToArray(), current, pointer);
             }
             else
             {
                 if (wasReplaced)
-                    text.SetPartyLabel(node, original);
+                    text.SetLabel(node, original);
                 rows[index] = null;
             }
         }

@@ -100,6 +100,45 @@ internal sealed class TextMask(string name, string world, uint worldId, ulong ob
     public static SeString? RewritePetOwner(SeString source, PlayerAlias owner)
         => RewriteTextPayloads(source, text => RewritePetOwner(text, owner));
 
+    internal static bool IsSocialLabel(SeString source, string name, string homeWorld)
+    {
+        var label = source.TextValue.AsSpan().Trim();
+        if (!label.StartsWith(name, StringComparison.Ordinal))
+            return false;
+        var suffix = label[name.Length..].Trim();
+        if (suffix.IsEmpty)
+            return true;
+        if (TryGetWorldSuffix(suffix, out var world))
+            return world.Equals(homeWorld, StringComparison.OrdinalIgnoreCase);
+        if (suffix.Length > 2 && suffix[0] == '(' && suffix[^1] == ')')
+            return suffix[1..^1].Trim().Equals(homeWorld, StringComparison.OrdinalIgnoreCase);
+
+        // A world icon may be represented as a separate payload with no text value.
+        return suffix.Equals(homeWorld, StringComparison.OrdinalIgnoreCase) &&
+            source.Payloads.Any(payload => payload is IconPayload);
+    }
+
+    internal static SeString? RewriteSocialLabel(SeString source, string name, string homeWorld, string alias)
+    {
+        if (name == alias || !IsSocialLabel(source, name, homeWorld))
+            return null;
+
+        var replaced = false;
+        return RewriteTextPayloads(source, text =>
+        {
+            var start = text.Length - text.AsSpan().TrimStart().Length;
+            if (replaced || !text.AsSpan(start).StartsWith(name, StringComparison.Ordinal))
+                return null;
+            replaced = true;
+            return string.Concat(text.AsSpan(0, start), alias, text.AsSpan(start + name.Length));
+        });
+    }
+
+    internal string? RewriteWorldOnly(string text) => RewritePlain(text, matchName: false, worldNeedsMarker: false,
+        linkedAlias: null, allowQualifiedAliases: false);
+
+    internal SeString? RewriteWorldOnly(SeString source) => RewriteTextPayloads(source, RewriteWorldOnly);
+
     internal static SeString? RewritePartyLabel(SeString source, PlayerAlias? member, TextMask current)
     {
         PlayerAlias[] names = [];

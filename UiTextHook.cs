@@ -84,7 +84,7 @@ internal sealed unsafe class UiTextHook : IDisposable
                     {
                         replacement = GetPetReplacement(span, addonName, current);
                         if (replacement == 0)
-                            replacement = GetReplacement(span, current);
+                            replacement = GetReplacement(span, current, SocialListMask.IsSocialAddon(addonName));
                     }
                 }
             }
@@ -174,24 +174,24 @@ internal sealed unsafe class UiTextHook : IDisposable
         return bytes == null ? 0 : GetPersistentPointer(bytes);
     }
 
-    private nint GetReplacement(ReadOnlySpan<byte> span, TextMask current)
+    private nint GetReplacement(ReadOnlySpan<byte> span, TextMask current, bool worldOnly)
     {
         var formatted = span.Contains((byte)2);
         var key = formatted ? Convert.ToBase64String(span) : Encoding.UTF8.GetString(span);
-        // Один и тот же ключ не должен обозначать обычный текст и бинарную SeString.
-        if (formatted)
-            key = "\0" + key;
-        if (inputs.TryGetValue(key, out var cached))
+        // Different scopes and encodings must not share a cached replacement.
+        var cacheKey = (worldOnly ? "W" : "A") + (formatted ? "F" : "T") + key;
+        if (inputs.TryGetValue(cacheKey, out var cached))
             return cached;
 
         byte[]? bytes;
         if (formatted)
         {
-            bytes = current.Rewrite(SeString.Parse(span), chat: false)?.Encode();
+            var parsed = SeString.Parse(span);
+            bytes = (worldOnly ? current.RewriteWorldOnly(parsed) : current.Rewrite(parsed, chat: false))?.Encode();
         }
         else
         {
-            var value = current.RewritePlain(key);
+            var value = worldOnly ? current.RewriteWorldOnly(key) : current.RewritePlain(key);
             bytes = value == null ? null : Encoding.UTF8.GetBytes(value);
         }
 
@@ -199,7 +199,7 @@ internal sealed unsafe class UiTextHook : IDisposable
         if (inputs.Count >= 512)
             inputs.Clear();
         if (key.Length <= 4096)
-            inputs[key] = pointer;
+            inputs[cacheKey] = pointer;
         return pointer;
     }
 
@@ -232,9 +232,9 @@ internal sealed unsafe class UiTextHook : IDisposable
         }
     }
 
-    internal nint CachePartyLabel(byte[] bytes) => GetPersistentPointer(bytes);
+    internal nint CacheLabel(byte[] bytes) => GetPersistentPointer(bytes);
 
-    internal void SetPartyLabel(AtkTextNode* node, CStringPointer text) => hook.Original(node, text);
+    internal void SetLabel(AtkTextNode* node, CStringPointer text) => hook.Original(node, text);
 
     public void Dispose()
     {
