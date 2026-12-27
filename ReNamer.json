@@ -1,0 +1,11 @@
+{
+  "Author": "ReNamer",
+  "Name": "ReNamer",
+  "InternalName": "ReNamer",
+  "AssemblyVersion": "1.1.0.0",
+  "DalamudApiLevel": 15,
+  "ApplicableVersion": "any",
+  "Punchline": "Маскирует имя персонажа и домашний мир на экране.",
+  "Description": "Клиентская маскировка для стримов и скриншотов. Поддерживает выборочные псевдонимы других персонажей. Настройки открываются командой /renamer.",
+  "Tags": ["privacy", "streaming"]
+}

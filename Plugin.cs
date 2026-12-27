@@ -1,0 +1,193 @@
+using Dalamud.Game.Chat;
+using Dalamud.Game.ClientState.Objects.SubKinds;
+using Dalamud.Game.Command;
+using Dalamud.Game.Gui.NamePlate;
+using Dalamud.Game.Text.SeStringHandling;
+using Dalamud.Interface.Windowing;
+using Dalamud.IoC;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
+
+namespace ReNamer;
+
+public sealed class Plugin : IDalamudPlugin
+{
+    [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
+    [PluginService] private static IClientState ClientState { get; set; } = null!;
+    [PluginService] private static IObjectTable Objects { get; set; } = null!;
+    [PluginService] private static IChatGui Chat { get; set; } = null!;
+    [PluginService] private static INamePlateGui NamePlates { get; set; } = null!;
+    [PluginService] private static ICommandManager Commands { get; set; } = null!;
+    [PluginService] private static IPluginLog Log { get; set; } = null!;
+    [PluginService] private static IFramework Framework { get; set; } = null!;
+    [PluginService] private static IGameInteropProvider Interop { get; set; } = null!;
+    [PluginService] private static ITargetManager Targets { get; set; } = null!;
+
+    private static readonly string[] CommandNames = ["/renamer", "/namemask", "/nm"];
+    private readonly List<string> registeredCommands = [];
+    private readonly WindowSystem windows = new("ReNamer");
+    private readonly ConfigWindow configWindow;
+    private readonly UiTextHook? uiHook;
+    private volatile TextMask? mask;
+    private volatile Configuration config = new();
+    private volatile bool disposed;
+
+    internal Configuration Config => config;
+    internal bool UiHookAvailable => uiHook != null;
+
+    internal PlayerAlias? GetTargetForAlias()
+    {
+        if (Targets.Target is not IPlayerCharacter target ||
+            target.GameObjectId == Objects.LocalPlayer?.GameObjectId || !target.HomeWorld.IsValid)
+            return null;
+
+        return new PlayerAlias(target.Name.TextValue, target.HomeWorld.Value.Name.ExtractText(), "");
+    }
+
+    public Plugin()
+    {
+        config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        configWindow = new ConfigWindow(this);
+        windows.AddWindow(configWindow);
+
+        try
+        {
+            uiHook = new UiTextHook(Interop, Framework, Log);
+        }
+        catch (Exception exception)
+        {
+            Log.Error(exception, "ReNamer: хук AtkTextNode.SetText недоступен.");
+        }
+
+        foreach (var command in CommandNames)
+        {
+            if (Commands.AddHandler(command, new CommandInfo((_, _) => OpenSettings())
+                {
+                    HelpMessage = "Открыть настройки ReNamer.",
+                    ShowInHelp = command == "/renamer",
+                }))
+                registeredCommands.Add(command);
+            else
+                Log.Warning($"ReNamer: команда {command} уже зарегистрирована.");
+        }
+
+        PluginInterface.UiBuilder.Draw += windows.Draw;
+        PluginInterface.UiBuilder.OpenMainUi += OpenSettings;
+        PluginInterface.UiBuilder.OpenConfigUi += OpenSettings;
+        Framework.Update += Synchronize;
+        NamePlates.OnNamePlateUpdate += OnNamePlateUpdate;
+        Chat.ChatMessage += OnChatMessage;
+    }
+
+    internal void Apply(Configuration value)
+    {
+        config = value;
+        SaveConfig();
+    }
+
+    private void Synchronize(IFramework framework)
+    {
+        if (disposed)
+            return;
+
+        var current = config;
+        // В API 15 LocalPlayer находится в IObjectTable.
+        var player = current.Enabled && ClientState.IsLoggedIn ? Objects.LocalPlayer : null;
+        var previous = mask;
+        if (player == null)
+        {
+            if (previous != null)
+                SetMask(null);
+            return;
+        }
+
+        var world = player.HomeWorld;
+        if (previous != null && previous.ObjectId == player.GameObjectId &&
+            previous.WorldId == world.RowId && ReferenceEquals(previous.Config, current))
+            return;
+
+        var name = player.Name.TextValue;
+        var worldName = world.IsValid ? world.Value.Name.ExtractText() : "";
+        var next = string.IsNullOrEmpty(name) ? null :
+            new TextMask(name, worldName, world.RowId, player.GameObjectId, current);
+        SetMask(next);
+    }
+
+    private void SetMask(TextMask? value)
+    {
+        mask = value;
+        uiHook?.SetMask(value);
+        NamePlates.RequestRedraw();
+    }
+
+    private void OnNamePlateUpdate(INamePlateUpdateContext context, IReadOnlyList<INamePlateUpdateHandler> handlers)
+    {
+        var current = mask;
+        if (current == null || !current.Config.NamePlate)
+            return;
+
+        foreach (var handler in handlers)
+        {
+            if (handler.GameObjectId == current.ObjectId)
+                handler.Name = new SeStringBuilder().AddText(current.DisplayName).Build();
+            else if (current.HasPlayerAliases && handler.PlayerCharacter is { } player &&
+                current.HasPlayerAlias(player.Name.TextValue) && player.HomeWorld.IsValid &&
+                current.FindPlayerAlias(player.Name.TextValue, player.HomeWorld.Value.Name.ExtractText()) is { } alias)
+                handler.Name = new SeStringBuilder().AddText(alias).Build();
+        }
+    }
+
+    private void OnChatMessage(IHandleableChatMessage message)
+    {
+        var current = mask;
+        if (current == null || !current.Config.Chat || message.IsHandled)
+            return;
+
+        var sender = current.Rewrite(message.Sender, chat: true);
+        var body = current.Rewrite(message.Message, chat: true);
+        if (sender != null)
+            message.Sender = sender;
+        if (body != null)
+            message.Message = body;
+    }
+
+    private void OpenSettings() => configWindow.IsOpen = true;
+
+    private void SaveConfig()
+    {
+        try
+        {
+            PluginInterface.SavePluginConfig(config);
+        }
+        catch (Exception exception)
+        {
+            Log.Error(exception, "ReNamer: не удалось сохранить конфигурацию.");
+        }
+    }
+
+    public void Dispose()
+    {
+        if (disposed)
+            return;
+        disposed = true;
+        PluginInterface.UiBuilder.Draw -= windows.Draw;
+        PluginInterface.UiBuilder.OpenMainUi -= OpenSettings;
+        PluginInterface.UiBuilder.OpenConfigUi -= OpenSettings;
+        Framework.Update -= Synchronize;
+        NamePlates.OnNamePlateUpdate -= OnNamePlateUpdate;
+        Chat.ChatMessage -= OnChatMessage;
+        foreach (var command in registeredCommands)
+            Commands.RemoveHandler(command);
+        windows.RemoveAllWindows();
+        mask = null;
+        try
+        {
+            uiHook?.Dispose();
+            NamePlates.RequestRedraw();
+        }
+        finally
+        {
+            SaveConfig();
+        }
+    }
+}
