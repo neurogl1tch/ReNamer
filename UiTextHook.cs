@@ -93,7 +93,7 @@ internal sealed unsafe class UiTextHook : IDisposable
                 if (!reportedError)
                 {
                     reportedError = true;
-                    log.Error(exception, "Ошибка при подмене текста интерфейса ReNamer.");
+                    log.Error(exception, "ReNamer: could not replace interface text.");
                 }
             }
         }
@@ -218,7 +218,7 @@ internal sealed unsafe class UiTextHook : IDisposable
                 if (!reportedLimit)
                 {
                     reportedLimit = true;
-                    log.Warning("Кэш ReNamer заполнен. Для новых подписей потребуется перезапустить игру.");
+                    log.Warning("ReNamer's text cache is full. Restart the game to apply new aliases.");
                 }
                 return 0;
             }

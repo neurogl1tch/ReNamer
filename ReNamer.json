@@ -1,11 +1,11 @@
 {
-  "Author": "ReNamer",
+  "Author": "neurogl1tch",
   "Name": "ReNamer",
   "InternalName": "ReNamer",
-  "AssemblyVersion": "1.3.1.0",
+  "AssemblyVersion": "1.4.0.0",
   "DalamudApiLevel": 15,
   "ApplicableVersion": "any",
-  "Punchline": "Маскирует имя персонажа и домашний мир на экране.",
-  "Description": "Клиентская маскировка для стримов и скриншотов. Поддерживает выборочные псевдонимы персонажей и Free Company. Настройки открываются командой /renamer.",
+  "Punchline": "Mask character names and home worlds on your screen.",
+  "Description": "Client-side privacy aliases for FFXIV streams and screenshots. Supports selected characters and Free Companies. Use /renamer to open settings.",
   "Tags": ["privacy", "streaming"]
 }

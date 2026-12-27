@@ -5,6 +5,7 @@ namespace ReNamer;
 public sealed record Configuration : IPluginConfiguration
 {
     public int Version { get; set; }
+    public UiLanguage Language { get; set; } = UiLanguage.English;
     public bool Enabled { get; set; }
     public bool Hide { get; set; }
     public string FirstName { get; set; } = "Hidden";
@@ -17,6 +18,12 @@ public sealed record Configuration : IPluginConfiguration
     public PlayerAlias[] PlayerAliases { get; set; } = [];
     public CompanyAlias[] CompanyAliases { get; set; } = [];
     public PlayerCompanyAlias[] PlayerCompanyAliases { get; set; } = [];
+}
+
+public enum UiLanguage
+{
+    English,
+    Russian,
 }
 
 public sealed record PlayerAlias(string Name, string HomeWorld, string Alias);

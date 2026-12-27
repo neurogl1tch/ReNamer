@@ -25,7 +25,7 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] private static IDataManager Data { get; set; } = null!;
 
     private static readonly string[] CommandNames = ["/renamer", "/namemask", "/nm"];
-    private readonly List<string> registeredCommands = [];
+    private readonly Dictionary<string, CommandInfo> registeredCommands = new(StringComparer.Ordinal);
     private readonly WindowSystem windows = new("ReNamer");
     private readonly ConfigWindow configWindow;
     private readonly UiTextHook? uiHook;
@@ -72,19 +72,20 @@ public sealed class Plugin : IDalamudPlugin
         }
         catch (Exception exception)
         {
-            Log.Error(exception, "ReNamer: хук AtkTextNode.SetText недоступен.");
+            Log.Error(exception, "ReNamer: the AtkTextNode.SetText hook is unavailable.");
         }
 
         foreach (var command in CommandNames)
         {
-            if (Commands.AddHandler(command, new CommandInfo((_, _) => OpenSettings())
-                {
-                    HelpMessage = "Открыть настройки ReNamer.",
-                    ShowInHelp = command == "/renamer",
-                }))
-                registeredCommands.Add(command);
+            var info = new CommandInfo((_, _) => OpenSettings())
+            {
+                HelpMessage = SettingsHelp(config.Language),
+                ShowInHelp = command == "/renamer",
+            };
+            if (Commands.AddHandler(command, info))
+                registeredCommands.Add(command, info);
             else
-                Log.Warning($"ReNamer: команда {command} уже зарегистрирована.");
+                Log.Warning($"ReNamer: the {command} command is already registered.");
         }
 
         PluginInterface.UiBuilder.Draw += windows.Draw;
@@ -97,9 +98,19 @@ public sealed class Plugin : IDalamudPlugin
 
     internal void Apply(Configuration value)
     {
+        var languageChanged = value.Language != config.Language;
         config = value;
+        if (languageChanged)
+        {
+            foreach (var command in registeredCommands.Values)
+                command.HelpMessage = SettingsHelp(value.Language);
+        }
         SaveConfig();
     }
+
+    private static string SettingsHelp(UiLanguage language) => language == UiLanguage.Russian
+        ? "Открыть настройки ReNamer."
+        : "Open ReNamer settings.";
 
     private void Synchronize(IFramework framework)
     {
@@ -192,7 +203,7 @@ public sealed class Plugin : IDalamudPlugin
         }
         catch (Exception exception)
         {
-            Log.Error(exception, "ReNamer: не удалось сохранить конфигурацию.");
+            Log.Error(exception, "ReNamer: could not save the configuration.");
         }
     }
 
@@ -207,7 +218,7 @@ public sealed class Plugin : IDalamudPlugin
         Framework.Update -= Synchronize;
         NamePlates.OnNamePlateUpdate -= OnNamePlateUpdate;
         Chat.ChatMessage -= OnChatMessage;
-        foreach (var command in registeredCommands)
+        foreach (var command in registeredCommands.Keys)
             Commands.RemoveHandler(command);
         windows.RemoveAllWindows();
         mask = null;
