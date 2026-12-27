@@ -1,8 +1,8 @@
 {
   "Author": "neurogl1tch",
-  "Name": "ReNamer",
+  "Name": "ReNamer (Beta)",
   "InternalName": "ReNamer",
-  "AssemblyVersion": "1.4.2.0",
+  "AssemblyVersion": "1.4.3.0",
   "DalamudApiLevel": 15,
   "ApplicableVersion": "any",
   "Punchline": "Mask character names and home worlds on your screen.",

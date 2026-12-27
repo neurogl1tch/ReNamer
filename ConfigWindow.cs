@@ -3,7 +3,7 @@ using Dalamud.Interface.Windowing;
 
 namespace ReNamer;
 
-internal sealed class ConfigWindow(Plugin plugin) : Window("ReNamer")
+internal sealed class ConfigWindow(Plugin plugin) : Window("ReNamer (Beta)###ReNamer")
 {
     private sealed record PlayerEdit(string Name, string World, string Alias = "", string CompanyName = "", string CompanyTag = "")
     {

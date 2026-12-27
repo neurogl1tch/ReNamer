@@ -1,4 +1,4 @@
-# ReNamer
+# ReNamer (Beta)
 
 [English](#english) · [Русский](#русский)
 
@@ -15,7 +15,7 @@ ReNamer helps protect your privacy on FFXIV streams and screenshots. It replaces
    https://raw.githubusercontent.com/neurogl1tch/ReNamer/main/repo.json
    ```
 
-3. Open the Dalamud plugin installer, search for **ReNamer**, and install it.
+3. Open the Dalamud plugin installer, search for **ReNamer (Beta)**, and install it.
 4. Open `/renamer` to set your aliases and turn on **Enabled**. To switch to Russian, choose **Language → Русский**.
 
 ## Русский
@@ -31,5 +31,5 @@ ReNamer помогает скрывать данные на стримах и с
    https://raw.githubusercontent.com/neurogl1tch/ReNamer/main/repo.json
    ```
 
-3. В списке плагинов Dalamud найдите **ReNamer** и установите его.
+3. В списке плагинов Dalamud найдите **ReNamer (Beta)** и установите его.
 4. Откройте `/renamer`, задайте псевдонимы и включите **Enabled**. Для русского языка выберите **Language → Русский**.
