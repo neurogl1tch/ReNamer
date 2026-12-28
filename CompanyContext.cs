@@ -5,9 +5,11 @@ using Lumina.Excel.Sheets;
 
 namespace ReNamer;
 
+internal sealed record CompanyInfo(string Name, string HomeWorld, string Tag);
+
 internal sealed unsafe class CompanyContext(IObjectTable objects, IDataManager data)
 {
-    public CompanyAlias? ReadOwn()
+    public CompanyInfo? ReadOwn()
     {
         var local = objects.LocalPlayer;
         if (local == null)
@@ -20,7 +22,7 @@ internal sealed unsafe class CompanyContext(IObjectTable objects, IDataManager d
         return ReadCharacter(local, name);
     }
 
-    public CompanyAlias? ReadProfile()
+    public CompanyInfo? ReadProfile()
     {
         var profile = AgentFreeCompanyProfile.Instance();
         if (profile == null || !profile->IsAgentActive() || profile->World == 0 ||
@@ -30,7 +32,7 @@ internal sealed unsafe class CompanyContext(IObjectTable objects, IDataManager d
         var name = profile->Name.ToString();
         var tag = profile->Tag.ToString();
         return string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(tag)
-            ? null : new CompanyAlias(name, world.Name.ExtractText(), tag, "", "");
+            ? null : new CompanyInfo(name, world.Name.ExtractText(), tag);
     }
 
     public static bool IsInspectActive()
@@ -39,7 +41,7 @@ internal sealed unsafe class CompanyContext(IObjectTable objects, IDataManager d
         return inspect != null && inspect->IsAgentActive() && !inspect->IsBuddyInspect && inspect->FreeCompany.Id != 0;
     }
 
-    public (CompanyAlias Company, string PlayerName)? ReadInspect()
+    public (CompanyInfo Company, string PlayerName)? ReadInspect()
     {
         var inspect = AgentInspect.Instance();
         if (inspect == null || inspect->IsBuddyInspect || inspect->FreeCompany.Id == 0 ||
@@ -50,10 +52,10 @@ internal sealed unsafe class CompanyContext(IObjectTable objects, IDataManager d
         return company == null ? null : (company, character.Name.TextValue);
     }
 
-    public static CompanyAlias? ReadCharacter(IPlayerCharacter player, string name = "")
+    public static CompanyInfo? ReadCharacter(IPlayerCharacter player, string name = "")
     {
         var tag = player.CompanyTag.TextValue;
         return player.HomeWorld.IsValid && !string.IsNullOrWhiteSpace(tag)
-            ? new CompanyAlias(name, player.HomeWorld.Value.Name.ExtractText(), tag, "", "") : null;
+            ? new CompanyInfo(name, player.HomeWorld.Value.Name.ExtractText(), tag) : null;
     }
 }

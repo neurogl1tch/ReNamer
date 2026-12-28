@@ -3,8 +3,8 @@
     "Author": "neurogl1tch",
     "Name": "ReNamer (Beta)",
     "InternalName": "ReNamer",
-    "AssemblyVersion": "1.4.3.0",
-    "Description": "Client-side privacy aliases for FFXIV streams and screenshots. Supports selected characters and Free Companies. Use /renamer to open settings.",
+    "AssemblyVersion": "0.5.0.0",
+    "Description": "Client-side privacy controls for FFXIV streams and screenshots. Mask character names, home worlds, and Free Company tags, or hide character details. Use /renamer to open settings.",
     "ApplicableVersion": "any",
     "Tags": [
       "privacy",
@@ -18,8 +18,8 @@
     "Punchline": "Mask character names and home worlds on your screen.",
     "AcceptsFeedback": true,
     "RepoUrl": "https://github.com/neurogl1tch/ReNamer",
-    "DownloadLinkInstall": "https://github.com/neurogl1tch/ReNamer/releases/download/v1.4.3/latest.zip",
-    "DownloadLinkUpdate": "https://github.com/neurogl1tch/ReNamer/releases/download/v1.4.3/latest.zip",
-    "LastUpdate": "1798381609"
+    "DownloadLinkInstall": "https://github.com/neurogl1tch/ReNamer/releases/download/v0.5/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/neurogl1tch/ReNamer/releases/download/v0.5/latest.zip",
+    "LastUpdate": "1798496521"
   }
 ]

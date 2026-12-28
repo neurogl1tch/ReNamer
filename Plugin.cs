@@ -2,6 +2,7 @@ using Dalamud.Game.Chat;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.Command;
 using Dalamud.Game.Gui.NamePlate;
+using Dalamud.Game.Text;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Interface.Windowing;
 using Dalamud.IoC;
@@ -15,7 +16,10 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService] private static IDalamudPluginInterface PluginInterface { get; set; } = null!;
     [PluginService] private static IClientState ClientState { get; set; } = null!;
     [PluginService] private static IObjectTable Objects { get; set; } = null!;
+    [PluginService] private static IPlayerState PlayerState { get; set; } = null!;
     [PluginService] private static IChatGui Chat { get; set; } = null!;
+    [PluginService] private static IToastGui Toast { get; set; } = null!;
+    [PluginService] private static ISeStringEvaluator SeEvaluator { get; set; } = null!;
     [PluginService] private static INamePlateGui NamePlates { get; set; } = null!;
     [PluginService] private static ICommandManager Commands { get; set; } = null!;
     [PluginService] private static IPluginLog Log { get; set; } = null!;
@@ -34,16 +38,19 @@ public sealed class Plugin : IDalamudPlugin
     private readonly UiTextHook? uiHook;
     private readonly PartyListMask? partyListMask;
     private readonly SocialListMask? socialListMask;
+    private readonly DtrWorldMask? dtrWorldMask;
+    private readonly CharacterDetailsMask characterDetailsMask;
     private readonly CompanyContext companyContext;
     private volatile TextMask? mask;
+    private ulong maskContentId;
     private volatile Configuration config = new();
     private volatile bool disposed;
 
     internal Configuration Config => config;
     internal bool UiHookAvailable => uiHook != null;
-    internal CompanyAlias? GetOwnCompany() => companyContext.ReadOwn();
-    internal CompanyAlias? GetOpenCompanyProfile() => companyContext.ReadProfile();
-    internal CompanyAlias? GetTargetCompany() => Targets.Target is IPlayerCharacter target
+    internal CompanyInfo? GetOwnCompany() => companyContext.ReadOwn();
+    internal CompanyInfo? GetOpenCompanyProfile() => companyContext.ReadProfile();
+    internal CompanyInfo? GetTargetCompany() => Targets.Target is IPlayerCharacter target
         ? CompanyContext.ReadCharacter(target) : null;
 
     internal PlayerAlias? GetLocalAliasTarget()
@@ -67,15 +74,25 @@ public sealed class Plugin : IDalamudPlugin
     public Plugin()
     {
         config = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
+        config = config with
+        {
+            CompanyAliases = (config.CompanyAliases ?? []).OfType<CompanyAlias>().Where(CompanyMasks.IsValid).ToArray(),
+            PlayerCompanyAliases = (config.PlayerCompanyAliases ?? []).OfType<PlayerCompanyAlias>()
+                .Where(CompanyMasks.IsValid).ToArray(),
+        };
         companyContext = new CompanyContext(Objects, Data);
+        characterDetailsMask = new CharacterDetailsMask(Addons, GameGui, Data, Log);
         configWindow = new ConfigWindow(this);
         windows.AddWindow(configWindow);
 
         try
         {
             uiHook = new UiTextHook(Interop, Framework, Log, companyContext, Objects, Targets);
-            partyListMask = new PartyListMask(Addons, GameGui, Objects, Party, Log, uiHook);
-            socialListMask = new SocialListMask(Addons, GameGui, Data, Objects, Log, uiHook);
+            partyListMask = new PartyListMask(Addons, GameGui, Objects, Party, Data, SeEvaluator, ClientState, Chat, Toast, Log, uiHook);
+            socialListMask = new SocialListMask(Addons, GameGui, Data, Objects, PlayerState, Log, uiHook, Toast, SeEvaluator,
+                ClientState, Chat);
+            uiHook.SocialLists = socialListMask;
+            dtrWorldMask = new DtrWorldMask(Addons, GameGui, Chat, Toast, SeEvaluator, uiHook);
         }
         catch (Exception exception)
         {
@@ -125,34 +142,72 @@ public sealed class Plugin : IDalamudPlugin
             return;
 
         var current = config;
-        // В API 15 LocalPlayer находится в IObjectTable.
-        var player = current.Enabled && ClientState.IsLoggedIn ? Objects.LocalPlayer : null;
         var previous = mask;
-        if (player == null)
+        if (!current.Enabled)
         {
             if (previous != null)
                 SetMask(null);
+            else
+                dtrWorldMask?.SetMask(null);
+            maskContentId = 0;
             return;
         }
 
-        var world = player.HomeWorld;
-        if (previous != null && previous.ObjectId == player.GameObjectId &&
-            previous.WorldId == world.RowId && ReferenceEquals(previous.Config, current))
+        var loggedIn = ClientState.IsLoggedIn;
+        var player = loggedIn ? Objects.LocalPlayer : null;
+        var stateLoaded = PlayerState.IsLoaded;
+        var contentId = stateLoaded ? PlayerState.ContentId : 0;
+        var sameCharacter = contentId == 0 || maskContentId == 0 || contentId == maskContentId;
+        var home = stateLoaded ? PlayerState.HomeWorld : player?.HomeWorld;
+        var activeWorld = stateLoaded ? PlayerState.CurrentWorld : player?.CurrentWorld;
+        var objectId = player?.GameObjectId ?? 0;
+        if (!loggedIn && !stateLoaded)
+        {
+            // The HUD may still draw while the game hands off to the destination world.
+            if (previous != null)
+                SetMask(null, retainWorldHud: current.OtherUi);
+            else if (!current.OtherUi)
+                dtrWorldMask?.SetMask(null);
+            maskContentId = 0;
             return;
+        }
 
-        var name = player.Name.TextValue;
-        var worldName = world.IsValid ? world.Value.Name.ExtractText() : "";
-        var next = string.IsNullOrEmpty(name) ? null :
-            new TextMask(name, worldName, world.RowId, player.GameObjectId, current);
-        SetMask(next);
+        var homeId = home is { IsValid: true } homeRow ? homeRow.RowId : (sameCharacter ? previous?.WorldId ?? 0 : 0);
+        var visitedId = activeWorld is { IsValid: true } destination
+            ? (destination.RowId == homeId ? 0 : destination.RowId)
+            : (sameCharacter ? previous?.VisitedWorldId ?? 0 : 0);
+        if (previous != null && sameCharacter && previous.ObjectId == objectId && previous.VisitedWorldId == visitedId &&
+            (home is not { IsValid: true } || previous.WorldId == home.Value.RowId) &&
+            ReferenceEquals(previous.Config, current))
+        {
+            if (contentId != 0)
+                maskContentId = contentId;
+            return;
+        }
+
+        var name = stateLoaded ? PlayerState.CharacterName : player?.Name.TextValue;
+        var visitedName = visitedId == 0 ? "" : activeWorld is { IsValid: true } visited
+            ? visited.Value.Name.ExtractText() : previous?.VisitedWorld ?? "";
+        if (contentId != 0)
+            maskContentId = contentId;
+
+        if (!string.IsNullOrEmpty(name) && home is { IsValid: true } world)
+            SetMask(new TextMask(name, world.Value.Name.ExtractText(), world.RowId, objectId, current, visitedName, visitedId));
+        else if (previous != null && sameCharacter)
+            SetMask(new TextMask(previous.Name, previous.World, previous.WorldId, objectId, current, visitedName, visitedId));
+        else if (previous != null || !sameCharacter)
+            SetMask(null);
     }
 
-    private void SetMask(TextMask? value)
+    private void SetMask(TextMask? value, bool retainWorldHud = false)
     {
         mask = value;
         uiHook?.SetMask(value);
         partyListMask?.SetMask(value);
         socialListMask?.SetMask(value);
+        if (!retainWorldHud)
+            dtrWorldMask?.SetMask(value);
+        characterDetailsMask.SetFields(value?.Config.HiddenCharacterDetails ?? CharacterDetails.None);
         NamePlates.RequestRedraw();
     }
 
@@ -164,7 +219,7 @@ public sealed class Plugin : IDalamudPlugin
 
         foreach (var handler in handlers)
         {
-            if (handler.GameObjectId == current.ObjectId)
+            if (current.ObjectId != 0 && handler.GameObjectId == current.ObjectId)
                 handler.Name = new SeStringBuilder().AddText(current.DisplayName).Build();
             else if (current.HasPlayerAliases && handler.PlayerCharacter is { } player &&
                 current.HasPlayerAlias(player.Name.TextValue) && player.HomeWorld.IsValid &&
@@ -195,7 +250,10 @@ public sealed class Plugin : IDalamudPlugin
             return;
 
         var sender = current.Rewrite(message.Sender, chat: true);
-        var body = current.Rewrite(message.Message, chat: true);
+        var notice = (XivChatType)message.LogKind is XivChatType.SystemMessage or XivChatType.Notice
+            ? socialListMask?.RewriteFriendNotice(message.Message, current, maskWorld: false) ??
+                partyListMask?.RewritePartyNotice(message.Message, current) : null;
+        var body = current.Rewrite(notice ?? message.Message, chat: true) ?? notice;
         if (sender != null)
             message.Sender = sender;
         if (body != null)
@@ -235,18 +293,32 @@ public sealed class Plugin : IDalamudPlugin
         {
             try
             {
-                try
-                {
-                    socialListMask?.Dispose();
-                }
-                finally
-                {
-                    partyListMask?.Dispose();
-                }
+                characterDetailsMask.Dispose();
             }
             finally
             {
-                uiHook?.Dispose();
+                try
+                {
+                    try
+                    {
+                        try
+                        {
+                            dtrWorldMask?.Dispose();
+                        }
+                        finally
+                        {
+                            socialListMask?.Dispose();
+                        }
+                    }
+                    finally
+                    {
+                        partyListMask?.Dispose();
+                    }
+                }
+                finally
+                {
+                    uiHook?.Dispose();
+                }
             }
             NamePlates.RequestRedraw();
         }

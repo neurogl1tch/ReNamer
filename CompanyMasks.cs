@@ -14,8 +14,7 @@ internal sealed class CompanyMasks
     {
         rules = (entries ?? []).OfType<CompanyAlias>().Where(IsValid).ToArray();
         personalRules = (personalEntries ?? []).OfType<PlayerCompanyAlias>().Where(IsValid).ToArray();
-        tokens = rules.SelectMany(rule => new[] { rule.Name, rule.Tag })
-            .Where(value => value.Length != 0).Distinct(StringComparer.Ordinal)
+        tokens = rules.Select(rule => rule.Tag).Distinct(StringComparer.Ordinal)
             .Select(Encoding.UTF8.GetBytes).ToArray();
     }
 
@@ -44,20 +43,6 @@ internal sealed class CompanyMasks
     public bool HasPersonalRules => personalRules.Length != 0;
     public bool HasRules => rules.Length != 0 || HasPersonalRules;
 
-    public CompanyAlias? FindForPlayer(CompanyAlias source, string playerName)
-    {
-        var shared = Find(source.HomeWorld, source.Tag, source.Name);
-        var personal = FindPersonal(playerName, source.HomeWorld);
-        if (personal == null)
-            return shared;
-
-        return source with
-        {
-            DisplayName = personal.DisplayName.Length != 0 ? personal.DisplayName : shared?.DisplayName ?? "",
-            DisplayTag = personal.DisplayTag.Length != 0 ? personal.DisplayTag : shared?.DisplayTag ?? "",
-        };
-    }
-
     public string? FindTagForPlayer(string tag, string playerName, string world)
     {
         var personal = FindPersonal(playerName, world);
@@ -78,13 +63,12 @@ internal sealed class CompanyMasks
     public static bool SamePlayer(PlayerCompanyAlias rule, string name, string world) =>
         rule.PlayerName == name && string.Equals(rule.HomeWorld, world, StringComparison.OrdinalIgnoreCase);
 
-    public CompanyAlias? Find(string homeWorld, string tag, string? name = null)
+    public CompanyAlias? Find(string homeWorld, string tag)
     {
         CompanyAlias? found = null;
         foreach (var rule in rules)
         {
-            if (!string.Equals(rule.HomeWorld, homeWorld, StringComparison.OrdinalIgnoreCase) || rule.Tag != tag ||
-                (name != null && rule.Name.Length != 0 && rule.Name != name))
+            if (!string.Equals(rule.HomeWorld, homeWorld, StringComparison.OrdinalIgnoreCase) || rule.Tag != tag)
                 continue;
 
             if (found != null)
@@ -96,27 +80,23 @@ internal sealed class CompanyMasks
     }
 
     public static bool IsValid(CompanyAlias rule) =>
-        IsField(rule.Name, allowEmpty: true) && IsField(rule.HomeWorld) && IsField(rule.Tag) &&
-        IsField(rule.DisplayName, allowEmpty: true) && IsField(rule.DisplayTag, allowEmpty: true) &&
-        (rule.DisplayName.Length != 0 || rule.DisplayTag.Length != 0) &&
-        (rule.DisplayName.Length == 0 || rule.Name.Length != 0);
+        IsField(rule.HomeWorld) && IsField(rule.Tag) && IsField(rule.DisplayTag);
 
     public static bool IsValid(PlayerCompanyAlias rule) =>
         IsField(rule.PlayerName) && rule.PlayerName.IndexOf(' ') is > 0 &&
         rule.PlayerName.IndexOf(' ') < rule.PlayerName.Length - 1 &&
         rule.PlayerName.IndexOf(' ') == rule.PlayerName.LastIndexOf(' ') && IsField(rule.HomeWorld) &&
-        IsField(rule.DisplayName, allowEmpty: true) && IsField(rule.DisplayTag, allowEmpty: true) &&
-        (rule.DisplayName.Length != 0 || rule.DisplayTag.Length != 0);
+        IsField(rule.DisplayTag);
 
-    private static bool IsField(string? value, bool allowEmpty = false) =>
-        value != null && value.Length <= 128 && (allowEmpty || value.Length != 0) &&
+    private static bool IsField(string? value) =>
+        value is { Length: > 0 and <= 128 } &&
         value.AsSpan().Trim().SequenceEqual(value) && !value.Any(char.IsControl);
 
-    public static byte[]? Rewrite(ReadOnlySpan<byte> source, CompanyAlias rule)
+    public static byte[]? Rewrite(ReadOnlySpan<byte> source, string originalTag, string displayTag, string companyName)
     {
         if (!source.Contains((byte)2))
         {
-            var value = RewriteLabel(Encoding.UTF8.GetString(source), rule);
+            var value = RewriteLabel(Encoding.UTF8.GetString(source), originalTag, displayTag, companyName);
             return value == null ? null : Encoding.UTF8.GetBytes(value);
         }
 
@@ -125,7 +105,7 @@ internal sealed class CompanyMasks
         for (var index = 0; index < formatted.Payloads.Count; index++)
         {
             if (formatted.Payloads[index] is TextPayload { Text: { } text } &&
-                RewriteLabel(text, rule) is { } value)
+                RewriteLabel(text, originalTag, displayTag, companyName) is { } value)
             {
                 formatted.Payloads[index] = new TextPayload(value);
                 changed = true;
@@ -135,22 +115,18 @@ internal sealed class CompanyMasks
         return changed ? formatted.Encode() : null;
     }
 
-    public static string? RewriteLabel(string text, CompanyAlias rule)
+    public static string? RewriteLabel(string text, string originalTag, string displayTag, string companyName)
     {
         var field = text.AsSpan().Trim();
-        if (field.IsEmpty)
+        if (field.IsEmpty || displayTag.Length == 0 || field.SequenceEqual(companyName))
             return null;
 
-        if (rule.DisplayName.Length != 0 && field.SequenceEqual(rule.Name))
-            return Replace(rule.DisplayName, keepQuotes: false);
-        if (rule.DisplayTag.Length == 0)
-            return null;
-        if (field.SequenceEqual(rule.Tag))
-            return Replace(rule.DisplayTag, keepQuotes: false);
+        if (companyName.Length != 0 && field.SequenceEqual(originalTag))
+            return Replace(displayTag, keepQuotes: false);
 
         return field.Length > 2 && ((field[0] == '«' && field[^1] == '»') ||
                 (field[0] == '<' && field[^1] == '>') || (field[0] == '《' && field[^1] == '》')) &&
-            field[1..^1].SequenceEqual(rule.Tag) ? Replace(rule.DisplayTag, keepQuotes: true) : null;
+            field[1..^1].SequenceEqual(originalTag) ? Replace(displayTag, keepQuotes: true) : null;
 
         string Replace(string value, bool keepQuotes)
         {

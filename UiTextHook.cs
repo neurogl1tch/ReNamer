@@ -23,6 +23,7 @@ internal sealed unsafe class UiTextHook : IDisposable
     private readonly IObjectTable objects;
     private readonly ITargetManager targets;
     private TextMask? mask;
+    internal SocialListMask? SocialLists { private get; set; }
     private bool reportedError;
     private bool reportedLimit;
 
@@ -74,12 +75,20 @@ internal sealed unsafe class UiTextHook : IDisposable
             {
                 var span = MemoryMarshal.CreateReadOnlySpanFromNullTerminated((byte*)text);
                 var matchPlayer = current.MightMatch(span);
+                var formattedPlayer = current.Config.OtherUi && current.HasPlayerAliases &&
+                    span.Length is >= 5 and <= 240 && span.Contains((byte)2);
                 var matchCompany = current.Config.OtherUi && (current.Companies.MightMatch(span) ||
                     (current.Companies.HasPersonalRules && CompanyContext.IsInspectActive()));
-                if ((matchPlayer || matchCompany) && IsInScope(node, current.Config, out var addonName))
+                if ((matchPlayer || matchCompany || formattedPlayer) &&
+                    IsInScope(node, current.Config, out var addon, out var addonName))
                 {
                     if (matchCompany)
                         replacement = GetCompanyReplacement(span, addonName, current.Companies);
+                    if (replacement == 0 && (matchPlayer || formattedPlayer) && SocialListMask.IsRosterAddon(addonName))
+                        replacement = SocialLists?.RewriteSetText(addon, node, addonName, span, current) ?? 0;
+                    if (replacement == 0 && (matchPlayer || formattedPlayer) && SocialLists is { } friendLists &&
+                        SocialListMask.IsFriendBanner(addonName))
+                        replacement = friendLists.RewriteBannerSetText(addon, node, span, current);
                     if (replacement == 0 && matchPlayer)
                     {
                         replacement = GetPetReplacement(span, addonName, current);
@@ -101,22 +110,27 @@ internal sealed unsafe class UiTextHook : IDisposable
         hook.Original(node, replacement == 0 ? text : (CStringPointer)(byte*)replacement);
     }
 
-    private static bool IsInScope(AtkTextNode* node, Configuration config, out ReadOnlySpan<byte> addonName)
+    private static bool IsInScope(AtkTextNode* node, Configuration config, out AtkUnitBase* addon,
+        out ReadOnlySpan<byte> addonName)
     {
+        addon = null;
         addonName = default;
         var manager = RaptureAtkUnitManager.Instance();
         if (manager == null)
             return false;
 
-        var addon = manager->GetAddonByNode((AtkResNode*)node);
+        addon = manager->GetAddonByNode((AtkResNode*)node);
         if (addon == null)
             return false;
 
         var name = addon->Name;
         var zero = name.IndexOf((byte)0);
         addonName = zero < 0 ? name : name[..zero];
-        if (addonName.SequenceEqual("_PartyList"u8) || addonName.SequenceEqual("_NamePlate"u8) || addonName.StartsWith("ChatLog"u8) ||
+        if (addonName.SequenceEqual("_PartyList"u8) || addonName.SequenceEqual("_NamePlate"u8) ||
+            addonName.SequenceEqual("CharaCard"u8) || addonName.StartsWith("ChatLog"u8) ||
             addonName.StartsWith("ContextMenu"u8))
+            return false;
+        if (addonName.SequenceEqual("_DTR"u8) && ((AddonDtr*)addon)->WorldText == node)
             return false;
 
         for (var parent = ((AtkResNode*)node)->ParentNode; parent != null; parent = parent->ParentNode)
@@ -132,27 +146,30 @@ internal sealed unsafe class UiTextHook : IDisposable
 
     private nint GetCompanyReplacement(ReadOnlySpan<byte> text, ReadOnlySpan<byte> addonName, CompanyMasks companies)
     {
-        CompanyAlias? rule;
+        CompanyInfo? source;
+        string? displayTag;
         if (addonName.SequenceEqual("CharacterInspect"u8))
         {
             var inspected = companyContext.ReadInspect();
-            rule = inspected is { } player ? companies.FindForPlayer(player.Company, player.PlayerName) : null;
+            source = inspected?.Company;
+            displayTag = inspected is { } player
+                ? companies.FindTagForPlayer(player.Company.Tag, player.PlayerName, player.Company.HomeWorld) : null;
         }
         else
         {
             // Окна компании не привязаны к конкретному участнику.
-            CompanyAlias? source = null;
+            source = null;
             if (addonName.SequenceEqual("FreeCompanyProfile"u8))
                 source = companyContext.ReadProfile();
             else if (addonName.SequenceEqual("FreeCompany"u8))
                 source = companyContext.ReadOwn();
 
-            rule = source == null ? null : companies.Find(source.HomeWorld, source.Tag, source.Name);
+            displayTag = source == null ? null : companies.Find(source.HomeWorld, source.Tag)?.DisplayTag;
         }
-        if (rule == null)
+        if (source == null || string.IsNullOrEmpty(displayTag))
             return 0;
 
-        var bytes = CompanyMasks.Rewrite(text, rule);
+        var bytes = CompanyMasks.Rewrite(text, source.Tag, displayTag, source.Name);
         return bytes == null ? 0 : GetPersistentPointer(bytes);
     }
 
@@ -187,11 +204,11 @@ internal sealed unsafe class UiTextHook : IDisposable
         if (formatted)
         {
             var parsed = SeString.Parse(span);
-            bytes = (worldOnly ? current.RewriteWorldOnly(parsed) : current.Rewrite(parsed, chat: false))?.Encode();
+            bytes = (worldOnly ? current.RewriteSocialWorldField(parsed) : current.Rewrite(parsed, chat: false))?.Encode();
         }
         else
         {
-            var value = worldOnly ? current.RewriteWorldOnly(key) : current.RewritePlain(key);
+            var value = worldOnly ? current.RewriteSocialWorldField(key) : current.RewritePlain(key);
             bytes = value == null ? null : Encoding.UTF8.GetBytes(value);
         }
 

@@ -1,15 +1,18 @@
 using System.Text;
+using System.Globalization;
 using Dalamud.Game.Text;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Game.Text.SeStringHandling.Payloads;
 
 namespace ReNamer;
 
-internal sealed class TextMask(string name, string world, uint worldId, ulong objectId, Configuration config)
+internal sealed class TextMask(string name, string world, uint worldId, ulong objectId, Configuration config,
+    string visitedWorld = "", uint visitedWorldId = 0)
 {
     private static readonly byte[] LinkEnd = RawPayload.LinkTerminator.Encode();
     private readonly byte[] nameBytes = Encoding.UTF8.GetBytes(name);
-    private readonly byte[] worldBytes = Encoding.UTF8.GetBytes(world);
+    private readonly byte[] worldBytes = Encoding.UTF8.GetBytes(config.MaskHomeWorld ? world : "");
+    private readonly byte[] visitedWorldBytes = Encoding.UTF8.GetBytes(config.MaskVisitedWorld ? visitedWorld : "");
     private readonly PlayerAlias[] playerAliases = (config.PlayerAliases ?? [])
         .OfType<PlayerAlias>().Where(IsValidAlias).ToArray();
     private readonly byte[][] aliasNameBytes = (config.PlayerAliases ?? [])
@@ -22,10 +25,15 @@ internal sealed class TextMask(string name, string world, uint worldId, ulong ob
     public string Name { get; } = name;
     public string World { get; } = world;
     public uint WorldId { get; } = worldId;
+    public string VisitedWorld { get; } = visitedWorld;
+    public uint VisitedWorldId { get; } = visitedWorldId;
     public string DisplayName { get; } = config.Hide ? "" :
         string.Join(" ", new[] { Part(config.FirstName), Part(config.LastName) }
             .Select(part => part.Replace(" ", "")).Where(part => part.Length != 0));
-    private string DisplayWorld { get; } = config.Hide ? "" : Part(config.World);
+    private const string DisplayWorld = "Hidden";
+
+    private bool ShouldMaskPlayerWorld(string homeWorld) => VisitedWorld.Length != 0 &&
+        homeWorld.Equals(VisitedWorld, StringComparison.OrdinalIgnoreCase) ? Config.MaskVisitedWorld : Config.MaskHomeWorld;
 
     public bool HasPlayerAliases => playerAliases.Length != 0;
 
@@ -41,7 +49,8 @@ internal sealed class TextMask(string name, string world, uint worldId, ulong ob
 
     public bool MightMatch(ReadOnlySpan<byte> bytes)
     {
-        if (bytes.IndexOf(nameBytes) >= 0 || (worldBytes.Length != 0 && bytes.IndexOf(worldBytes) >= 0))
+        if (bytes.IndexOf(nameBytes) >= 0 || (worldBytes.Length != 0 && bytes.IndexOf(worldBytes) >= 0) ||
+            (visitedWorldBytes.Length != 0 && bytes.IndexOf(visitedWorldBytes) >= 0))
             return true;
 
         foreach (var aliasName in aliasNameBytes)
@@ -100,38 +109,265 @@ internal sealed class TextMask(string name, string world, uint worldId, ulong ob
     public static SeString? RewritePetOwner(SeString source, PlayerAlias owner)
         => RewriteTextPayloads(source, text => RewritePetOwner(text, owner));
 
-    internal static bool IsSocialLabel(SeString source, string name, string homeWorld)
+    internal static bool IsSocialLabel(SeString source, string name, string homeWorld) =>
+        IsSocialLabel(SocialText(source), name, homeWorld);
+
+    private static bool IsSocialLabel(string label, string name, string homeWorld)
     {
-        var label = source.TextValue.AsSpan().Trim();
-        if (!label.StartsWith(name, StringComparison.Ordinal))
+        if (!TryReadSocialName(label, name, out _, out var end))
             return false;
-        var suffix = label[name.Length..].Trim();
+        var suffix = TrimSocialDecoration(label.AsSpan(end));
         if (suffix.IsEmpty)
             return true;
         if (TryGetWorldSuffix(suffix, out var world))
             return world.Equals(homeWorld, StringComparison.OrdinalIgnoreCase);
-        if (suffix.Length > 2 && suffix[0] == '(' && suffix[^1] == ')')
-            return suffix[1..^1].Trim().Equals(homeWorld, StringComparison.OrdinalIgnoreCase);
+        if (suffix.Length > 2 && ((suffix[0] == '(' && suffix[^1] == ')') ||
+                (suffix[0] == '[' && suffix[^1] == ']') || (suffix[0] == '〈' && suffix[^1] == '〉') ||
+                (suffix[0] == '<' && suffix[^1] == '>') || (suffix[0] == '«' && suffix[^1] == '»')))
+            suffix = TrimSocialDecoration(suffix[1..^1]);
 
-        // A world icon may be represented as a separate payload with no text value.
-        return suffix.Equals(homeWorld, StringComparison.OrdinalIgnoreCase) &&
-            source.Payloads.Any(payload => payload is IconPayload);
+        // The game can insert the world icon as a payload or private-use glyph.
+        return suffix.Equals(homeWorld, StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal bool HasSocialWorldSuffix(SeString caption, string name)
+    {
+        var display = SocialText(caption);
+        return TryReadSocialName(display, name, out _, out var end) && !TrimSocialDecoration(display.AsSpan(end)).IsEmpty &&
+            (Config.MaskHomeWorld && World.Length != 0 && IsSocialLabel(caption, name, World) ||
+                Config.MaskVisitedWorld && VisitedWorld.Length != 0 && IsSocialLabel(caption, name, VisitedWorld));
+    }
+
+    internal bool MightMatchSocialLabel(string label)
+    {
+        if (TryReadSocialName(label, Name, out _, out _) || ContainsMaskedWorld(label))
+            return true;
+
+        foreach (var rule in playerAliases)
+        {
+            if (TryReadSocialName(label, rule.Name, out _, out _))
+                return true;
+        }
+        return false;
+    }
+
+    internal bool ContainsMaskedWorld(string label) =>
+        (Config.MaskHomeWorld && World.Length != 0 && label.Contains(World, StringComparison.Ordinal)) ||
+        (Config.MaskVisitedWorld && VisitedWorld.Length != 0 && label.Contains(VisitedWorld, StringComparison.Ordinal));
+
+    internal bool IsMaskedWorld(ReadOnlySpan<char> label) =>
+        (Config.MaskHomeWorld && World.Length != 0 && label.SequenceEqual(World)) ||
+        (Config.MaskVisitedWorld && VisitedWorld.Length != 0 && label.SequenceEqual(VisitedWorld));
+
+    internal static string SocialText(SeString source) =>
+        string.Concat(source.Payloads.OfType<TextPayload>().Select(payload => payload.Text));
+
+    internal static bool IsRosterDisplayOf(SeString visible, SeString original)
+    {
+        var prefix = TrimSocialDecoration(SocialText(visible).AsSpan());
+        var fullName = TrimSocialDecoration(SocialText(original).AsSpan());
+        if (!prefix.IsEmpty && prefix.SequenceEqual(fullName))
+            return true;
+
+        if (prefix.EndsWith("...", StringComparison.Ordinal))
+            prefix = prefix[..^3];
+        else if (prefix.EndsWith("…", StringComparison.Ordinal))
+            prefix = prefix[..^1];
+        else
+            return false;
+
+        prefix = prefix.TrimEnd();
+        return prefix.Length >= 3 && fullName.StartsWith(prefix, StringComparison.Ordinal);
+    }
+
+    internal static bool TryReadSocialName(string label, string name, out int start, out int end)
+    {
+        start = 0;
+        end = 0;
+        if (name.Length == 0)
+            return false;
+        while (start < label.Length && IsSocialDecoration(label[start]))
+            start++;
+
+        var offset = start;
+        foreach (var character in name)
+        {
+            while (offset < label.Length && char.GetUnicodeCategory(label[offset]) == UnicodeCategory.Format)
+                offset++;
+            if (offset >= label.Length)
+                return false;
+            if (character == ' ' && char.IsWhiteSpace(label[offset]))
+            {
+                do { offset++; } while (offset < label.Length && char.IsWhiteSpace(label[offset]));
+            }
+            else if (label[offset++] != character)
+            {
+                return false;
+            }
+        }
+
+        end = offset;
+        return offset == label.Length || !IsWord(label[offset]);
+    }
+
+    private static bool IsSocialDecoration(char c) => char.IsWhiteSpace(c) ||
+        char.GetUnicodeCategory(c) is UnicodeCategory.PrivateUse or UnicodeCategory.Format;
+
+    private static ReadOnlySpan<char> TrimSocialDecoration(ReadOnlySpan<char> text)
+    {
+        while (!text.IsEmpty && IsSocialDecoration(text[0]))
+            text = text[1..];
+        while (!text.IsEmpty && IsSocialDecoration(text[^1]))
+            text = text[..^1];
+        return text;
+    }
+
+    internal PlayerAlias? FindResidentAlias(SeString caption, string buildingWorld)
+    {
+        if (string.Equals(buildingWorld, World, StringComparison.OrdinalIgnoreCase) && IsSocialLabel(caption, Name, World))
+            return new PlayerAlias(Name, World, DisplayName);
+
+        foreach (var rule in playerAliases)
+        {
+            if (string.Equals(buildingWorld, rule.HomeWorld, StringComparison.OrdinalIgnoreCase) &&
+                IsSocialLabel(caption, rule.Name, rule.HomeWorld))
+                return rule;
+        }
+        return null;
     }
 
     internal static SeString? RewriteSocialLabel(SeString source, string name, string homeWorld, string alias)
     {
-        if (name == alias || !IsSocialLabel(source, name, homeWorld))
+        if (name == alias || !IsSocialLabel(source, name, homeWorld) ||
+            !TryReadSocialName(SocialText(source), name, out var start, out var end))
             return null;
 
-        var replaced = false;
+        return ReplaceSocialName(source, start, end, alias);
+    }
+
+    internal static SeString? ReplaceSocialName(SeString source, int start, int end, string alias)
+    {
+        var position = 0;
         return RewriteTextPayloads(source, text =>
         {
-            var start = text.Length - text.AsSpan().TrimStart().Length;
-            if (replaced || !text.AsSpan(start).StartsWith(name, StringComparison.Ordinal))
+            var segmentStart = position;
+            position += text.Length;
+            if (position <= start || segmentStart >= end)
                 return null;
-            replaced = true;
-            return string.Concat(text.AsSpan(0, start), alias, text.AsSpan(start + name.Length));
+            var first = Math.Max(0, start - segmentStart);
+            var last = Math.Min(text.Length, end - segmentStart);
+            return string.Concat(text.AsSpan(0, first), segmentStart <= start ? alias : "",
+                text.AsSpan(last));
         });
+    }
+
+    internal static SeString? RewriteBoundRosterLabel(SeString source, string name, string world, string alias)
+    {
+        var label = SocialText(source);
+        if (FindBoundRosterName(label, name, world) is not { } range)
+            return null;
+        return label.AsSpan(range.Start, range.End - range.Start).SequenceEqual(alias)
+            ? null : ReplaceSocialName(source, range.Start, range.End, alias);
+    }
+
+    internal SeString? RewritePlayerAndWorld(SeString caption, int slotStart, string label,
+        string name, string world, string alias)
+    {
+        if (FindBoundRosterName(label, name, world) is not { } range)
+            return null;
+
+        var worldOffset = world.Length == 0 ? -1 : label.AsSpan(range.End).IndexOf(world, StringComparison.OrdinalIgnoreCase);
+        if (worldOffset >= 0 && ShouldMaskPlayerWorld(world))
+        {
+            var worldStart = slotStart + range.End + worldOffset;
+            caption = ReplaceSocialName(caption, worldStart, worldStart + world.Length, DisplayWorld) ?? caption;
+        }
+
+        return ReplaceSocialName(caption, slotStart + range.Start, slotStart + range.End, alias);
+    }
+
+    internal SeString? RewriteCharaCardLabel(SeString caption, string name, string world)
+    {
+        if (name.Length == 0 || world.Length == 0)
+            return null;
+
+        var alias = name == Name && world == World ? DisplayName : FindPlayerAlias(name, world);
+        var label = SocialText(caption);
+        var worldStart = label.IndexOf(world, StringComparison.OrdinalIgnoreCase);
+        if ((IsMaskedWorld(world) || alias != null && ShouldMaskPlayerWorld(world)) && worldStart >= 0 &&
+            HasOnlyRosterDecorations(label.AsSpan(0, worldStart)) &&
+            HasOnlyRosterDecorations(label.AsSpan(worldStart + world.Length)))
+        {
+            return ReplaceSocialName(caption, worldStart, worldStart + world.Length, DisplayWorld);
+        }
+
+        return alias == null ? null :
+            RewritePlayerAndWorld(caption, 0, label, name, world, alias);
+    }
+
+    internal SeString? RewriteCharaCardWorld(SeString caption, string name, string world)
+    {
+        if (world.Length == 0 || !IsMaskedWorld(world) &&
+            (FindPlayerAlias(name, world) == null || !ShouldMaskPlayerWorld(world)))
+            return null;
+
+        var label = SocialText(caption);
+        var offset = 0;
+        while (label.AsSpan(offset).IndexOf(world, StringComparison.OrdinalIgnoreCase) is var match && match >= 0)
+        {
+            var start = offset + match;
+            var end = start + world.Length;
+            if ((start == 0 || !IsWord(label[start - 1])) && (end == label.Length || !IsWord(label[end])))
+                return ReplaceSocialName(caption, start, end, DisplayWorld);
+            offset = end;
+        }
+
+        return null;
+    }
+
+    internal static (int Start, int End)? FindBoundRosterName(string label, string name, string world)
+    {
+        var full = Find(name);
+        var space = name.IndexOf(' ');
+        if (full != null || space <= 0 || space >= name.Length - 1)
+            return full;
+
+        var first = name[..space];
+        var last = name[(space + 1)..];
+        return Find($"{first} {last[0]}.") ?? Find($"{first[0]}. {last}") ?? Find($"{first[0]}. {last[0]}.");
+
+        (int Start, int End)? Find(string candidate)
+        {
+            if (TryReadSocialName(label, candidate, out var start, out var end) &&
+                IsSocialLabel(label, candidate, world))
+                return (start, end);
+
+            start = label.IndexOf(candidate, StringComparison.OrdinalIgnoreCase);
+            if (start < 0 || !HasOnlyRosterDecorations(label.AsSpan(0, start)))
+                return null;
+
+            // These labels are bound to a verified roster entry and may include a status glyph.
+            end = start + candidate.Length;
+            if (HasOnlyRosterDecorations(label.AsSpan(end)))
+                return (start, end);
+            // A cross-world icon may be a separate payload and absent from the plain text.
+            if (world.Length != 0 && TrimSocialDecoration(label.AsSpan(end)).Equals(world, StringComparison.OrdinalIgnoreCase))
+                return (start, end);
+            var qualified = string.Concat(candidate, label.AsSpan(end));
+            return IsSocialLabel(qualified, candidate, world) ? (start, end) : null;
+        }
+    }
+
+    private static bool HasOnlyRosterDecorations(ReadOnlySpan<char> text)
+    {
+        foreach (var character in text)
+        {
+            if (!IsSocialDecoration(character) && char.GetUnicodeCategory(character) is not
+                (UnicodeCategory.Control or UnicodeCategory.OtherSymbol or UnicodeCategory.MathSymbol or
+                UnicodeCategory.OpenPunctuation or UnicodeCategory.ClosePunctuation or UnicodeCategory.OtherPunctuation))
+                return false;
+        }
+        return true;
     }
 
     internal string? RewriteWorldOnly(string text) => RewritePlain(text, matchName: false, worldNeedsMarker: false,
@@ -139,45 +375,42 @@ internal sealed class TextMask(string name, string world, uint worldId, ulong ob
 
     internal SeString? RewriteWorldOnly(SeString source) => RewriteTextPayloads(source, RewriteWorldOnly);
 
+    internal string? RewriteSocialWorldField(string text) => IsMaskedWorld(text.AsSpan().Trim())
+        ? RewriteWorldOnly(text) : null;
+
+    internal SeString? RewriteSocialWorldField(SeString source) => IsMaskedWorld(source.TextValue.AsSpan().Trim())
+        ? RewriteWorldOnly(source) : null;
+
+    internal SeString? RewriteWorldHud(SeString source) => RewriteTextPayloads(source, text =>
+        RewritePlain(text, matchName: false, worldNeedsMarker: false,
+            linkedAlias: null, allowQualifiedAliases: false, embeddedWorld: true));
+
     internal static SeString? RewritePartyLabel(SeString source, PlayerAlias? member, TextMask current)
     {
-        PlayerAlias[] names = [];
-        if (member != null)
+        var label = SocialText(source);
+        var renamed = member != null && member.Name != member.Alias &&
+            FindPartyName(label, member.Name, member.HomeWorld) is { } range
+            ? ReplaceSocialName(source, range.Start, range.End, member.Alias) : null;
+        return current.RewriteWorldOnly(renamed ?? source) ?? renamed;
+    }
+
+    internal static (int Start, int End)? FindPartyName(string label, string name, string world)
+    {
+        var trimmed = TrimSocialDecoration(label.AsSpan());
+        var offset = label.AsSpan().IndexOf(trimmed, StringComparison.Ordinal);
+        if (trimmed.StartsWith("Lv", StringComparison.Ordinal) && trimmed.Length > 2 && char.IsAsciiDigit(trimmed[2]))
         {
-            var split = member.Name.IndexOf(' ');
-            if (split > 0 && split < member.Name.Length - 1)
-            {
-                var first = member.Name[..split];
-                var last = member.Name[(split + 1)..];
-                names =
-                [
-                    member,
-                    member with { Name = $"{first} {last[0]}." },
-                    member with { Name = $"{first[0]}. {last}" },
-                    member with { Name = $"{first[0]}. {last[0]}." },
-                ];
-            }
-            else
-            {
-                names = [member];
-            }
+            var levelEnd = 3;
+            while (levelEnd < trimmed.Length && char.IsAsciiDigit(trimmed[levelEnd]))
+                levelEnd++;
+
+            var rest = trimmed[levelEnd..].TrimStart();
+            offset += trimmed.Length - rest.Length;
+            trimmed = rest;
         }
 
-        return RewriteTextPayloads(source, text =>
-        {
-            var label = text;
-            foreach (var name in names)
-            {
-                if (RewritePetOwner(text, name) is { } replaced)
-                {
-                    label = replaced;
-                    break;
-                }
-            }
-
-            return current.RewritePlain(label, matchName: false, worldNeedsMarker: false,
-                linkedAlias: null, allowQualifiedAliases: false) ?? (label != text ? label : null);
-        });
+        return FindBoundRosterName(trimmed.ToString(), name, world) is { } range
+            ? (offset + range.Start, offset + range.End) : null;
     }
 
     private static SeString? RewriteTextPayloads(SeString source, Func<string, string?> rewrite)
@@ -229,10 +462,11 @@ internal sealed class TextMask(string name, string world, uint worldId, ulong ob
         RewritePlain(text, matchName, worldNeedsMarker, linkedAlias: null, allowQualifiedAliases: true);
 
     private string? RewritePlain(string text, bool matchName, bool worldNeedsMarker,
-        PlayerAlias? linkedAlias, bool allowQualifiedAliases)
+        PlayerAlias? linkedAlias, bool allowQualifiedAliases, bool embeddedWorld = false)
     {
         StringBuilder? result = null;
         var copied = 0;
+        var replaceBareWorld = !worldNeedsMarker && IsMaskedWorld(text.AsSpan().Trim());
         for (var index = 0; index < text.Length; index++)
         {
             var tail = text.AsSpan(index);
@@ -251,14 +485,11 @@ internal sealed class TextMask(string name, string world, uint worldId, ulong ob
                 Replace(index, entry.Name.Length, entry.Alias);
                 index += entry.Name.Length - 1;
             }
-            else if (DisplayWorld != World && Matches(tail, World) &&
-                ((index > 0 && IsWorldMarker(text[index - 1])) ||
-                    (!worldNeedsMarker && text.AsSpan().Trim().SequenceEqual(World))))
+            else if ((embeddedWorld || replaceBareWorld || (index > 0 && IsWorldMarker(text[index - 1]))) &&
+                MatchWorld(tail) is { } matchedWorld)
             {
-                // В режиме скрытия убираем и разделитель перед названием мира.
-                var removeMarker = DisplayWorld.Length == 0 && index > 0 && IsWorldMarker(text[index - 1]);
-                Replace(index - (removeMarker ? 1 : 0), World.Length + (removeMarker ? 1 : 0), DisplayWorld);
-                index += World.Length - 1;
+                Replace(index, matchedWorld.Length, DisplayWorld);
+                index += matchedWorld.Length - 1;
             }
         }
 
@@ -270,6 +501,15 @@ internal sealed class TextMask(string name, string world, uint worldId, ulong ob
             result.Append(text.AsSpan(copied, start - copied)).Append(value);
             copied = start + count;
         }
+    }
+
+    private string? MatchWorld(ReadOnlySpan<char> tail)
+    {
+        if (Config.MaskHomeWorld && DisplayWorld != World && Matches(tail, World))
+            return World;
+        if (Config.MaskVisitedWorld && DisplayWorld != VisitedWorld && Matches(tail, VisitedWorld))
+            return VisitedWorld;
+        return null;
     }
 
     private PlayerAlias? GetAliasForText(ReadOnlySpan<char> tail, PlayerAlias? linkedAlias, bool allowQualified)
