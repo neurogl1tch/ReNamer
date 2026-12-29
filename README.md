@@ -24,6 +24,7 @@ Use **Hide home world** and **Hide visited world** to show `Hidden` in place of 
 
 - Some on-screen notifications and interface windows may show the original names of other characters you've assigned aliases to.
 - Some interface windows may show the real home world of your character or another character.
+- Your character’s name and information remain visible on the character selection screen.
 
 ## Русский
 
@@ -47,3 +48,4 @@ ReNamer помогает скрывать данные на стримах и с
 
 - В некоторых всплывающих уведомлениях и окнах интерфейса могут отображаться настоящие имена других персонажей, которым вы задали псевдонимы.
 - В некоторых окнах интерфейса может отображаться настоящее название домашнего мира вашего или чужого персонажа.
+- На экране выбора персонажа его имя и сведения о нём остаются видимыми.
