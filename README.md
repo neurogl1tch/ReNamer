@@ -1,4 +1,4 @@
-# ReNamer 0.5.1 (Beta)
+# ReNamer 1.4.4 (Beta)
 
 [English](#english) · [Русский](#русский)
 
