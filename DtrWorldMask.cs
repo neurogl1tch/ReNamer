@@ -17,7 +17,9 @@ internal sealed unsafe class DtrWorldMask : IDisposable
     private const string AddonName = "_DTR";
     private const uint WorldVisitComplete = 9414;
     private static readonly string[] AddonNames = [AddonName, "_AreaText", "_LocationTitle", "_LocationTitleShort", "ScreenText", "_ScreenText"];
-    private static readonly AddonEvent[] ServerBarUpdateEvents = [AddonEvent.PreUpdate, AddonEvent.PreRequestedUpdate, AddonEvent.PreRefresh];
+    // В обычном PreUpdate позиции должны сохраниться, чтобы игра перенесла их в экранные координаты.
+    private static readonly AddonEvent[] BeforeLayoutEvents = [AddonEvent.PreRequestedUpdate, AddonEvent.PreRefresh];
+    private static readonly AddonEvent[] AfterLayoutEvents = [AddonEvent.PostRequestedUpdate, AddonEvent.PostRefresh];
     private readonly IAddonLifecycle lifecycle;
     private readonly IGameGui gameGui;
     private readonly IChatGui chat;
@@ -29,14 +31,19 @@ internal sealed unsafe class DtrWorldMask : IDisposable
     private HashSet<string>? arrivalTexts;
     private long arrivalUntil;
     private ServerBarLayout? serverBarLayout;
+    private readonly Dictionary<nint, (float Original, float Applied)> shiftedNeighbors = [];
+    private bool hiddenForDraw;
+    private int serverBarUpdateDepth;
     private sealed record Row(nint Addon, TextMask Mask, nint Original, nint Replacement);
-    private readonly record struct BarPositions(float LabelX, ushort LabelWidth, float LabelScale, float IconX)
+    private readonly record struct BarPositions(float ContainerX, ushort ContainerWidth,
+        float LabelX, ushort LabelWidth, float IconX)
     {
-        public static BarPositions Read(AtkTextNode* label, AtkImageNode* icon) =>
-            new(label->X, label->Width, label->ScaleX, icon->X);
+        public static BarPositions Read(AtkResNode* container, AtkTextNode* label, AtkImageNode* icon) =>
+            new(container->X, container->Width, label->X, label->Width, icon->X);
     }
 
-    private readonly record struct ServerBarLayout(nint Addon, nint Label, nint Icon, BarPositions Original, BarPositions Applied);
+    private readonly record struct ServerBarLayout(nint Addon, nint Container, nint Label, nint Icon,
+        float LabelScale, float IconWidth, float TextInset, BarPositions Original, BarPositions Applied);
 
     public DtrWorldMask(IAddonLifecycle lifecycle, IGameGui gameGui, IChatGui chat, IToastGui toast,
         ISeStringEvaluator evaluator, UiTextHook text)
@@ -48,10 +55,13 @@ internal sealed unsafe class DtrWorldMask : IDisposable
         this.evaluator = evaluator;
         this.text = text;
         lifecycle.RegisterListener(AddonEvent.PreDraw, AddonNames, OnDraw);
+        lifecycle.RegisterListener(AddonEvent.PostDraw, AddonName, AfterServerBarDraw);
         lifecycle.RegisterListener(AddonEvent.PreFinalize, AddonNames, OnFinalize);
-        lifecycle.RegisterListener(AddonEvent.PostUpdate, AddonName, AfterServerBarUpdate);
-        foreach (var updateEvent in ServerBarUpdateEvents)
+        lifecycle.RegisterListener(AddonEvent.PostUpdate, AddonName, RefreshAfterUpdate);
+        foreach (var updateEvent in BeforeLayoutEvents)
             lifecycle.RegisterListener(updateEvent, AddonName, BeforeServerBarUpdate);
+        foreach (var updateEvent in AfterLayoutEvents)
+            lifecycle.RegisterListener(updateEvent, AddonName, AfterServerBarUpdate);
         chat.LogMessage += OnLogMessage;
         toast.Toast += OnToast;
     }
@@ -110,13 +120,46 @@ internal sealed unsafe class DtrWorldMask : IDisposable
         captions.Add(evaluator.EvaluateFromLogMessage(WorldVisitComplete, [new(worldId)]).ExtractText().Trim());
     }
 
-    private void OnDraw(AddonEvent type, AddonArgs args) =>
-        Refresh((AtkUnitBase*)args.Addon.Address, args.AddonName == AddonName);
+    private void OnDraw(AddonEvent type, AddonArgs args)
+    {
+        var addon = (AtkUnitBase*)args.Addon.Address;
+        var serverBar = args.AddonName == AddonName;
+        Refresh(addon, serverBar);
+        if (!serverBar || addon == null || serverBarLayout is not { } layout || layout.IconWidth <= 0 ||
+            layout.Addon != (nint)addon)
+            return;
+
+        var label = (AtkTextNode*)layout.Label;
+        var icon = (AtkImageNode*)layout.Icon;
+        var textLeft = label->ScreenX + layout.TextInset * label->Transform.M11;
+        var iconRight = icon->ScreenX + icon->Width * icon->Transform.M11;
+        // При первом применении координаты экрана могут ещё относиться к предыдущему кадру.
+        // Скрываем подпись на время отрисовки кадра, в котором она пересеклась бы со значком.
+        if (textLeft < iconRight && !label->IsDrawDisabled)
+        {
+            label->IsDrawDisabled = true;
+            hiddenForDraw = true;
+        }
+    }
+
+    private void AfterServerBarDraw(AddonEvent type, AddonArgs args) =>
+        RestoreLabelVisibility((AddonDtr*)args.Addon.Address);
+
+    private void RestoreLabelVisibility(AddonDtr* addon)
+    {
+        if (!hiddenForDraw || addon == null || serverBarLayout is not { } layout || layout.Addon != (nint)addon)
+            return;
+
+        hiddenForDraw = false;
+        var label = addon->WorldText;
+        if ((nint)label == layout.Label)
+            label->IsDrawDisabled = false;
+    }
 
     private void BeforeServerBarUpdate(AddonEvent type, AddonArgs args)
     {
         var addon = (AddonDtr*)args.Addon.Address;
-        if (addon == null)
+        if (addon == null || serverBarUpdateDepth++ != 0)
             return;
 
         // Штатный расчёт ширины панели получает настоящее название мира.
@@ -127,8 +170,22 @@ internal sealed unsafe class DtrWorldMask : IDisposable
             text.SetLabel(label, (CStringPointer)(byte*)row.Original);
     }
 
-    private void AfterServerBarUpdate(AddonEvent type, AddonArgs args) =>
-        Refresh((AtkUnitBase*)args.Addon.Address, serverBar: true);
+    private void AfterServerBarUpdate(AddonEvent type, AddonArgs args)
+    {
+        var addon = (AtkUnitBase*)args.Addon.Address;
+        if (addon == null)
+            return;
+
+        if (serverBarUpdateDepth > 0)
+            serverBarUpdateDepth--;
+        RefreshAfterUpdate(type, args);
+    }
+
+    private void RefreshAfterUpdate(AddonEvent type, AddonArgs args)
+    {
+        if (serverBarUpdateDepth == 0)
+            Refresh((AtkUnitBase*)args.Addon.Address, serverBar: true);
+    }
 
     private void Refresh(AtkUnitBase* addon, bool serverBar)
     {
@@ -147,10 +204,14 @@ internal sealed unsafe class DtrWorldMask : IDisposable
     {
         var label = addon->WorldText;
         var icon = addon->WorldVisitImage;
-        var canPosition = label != null && icon != null && icon->ParentNode == label->ParentNode &&
-            (icon->NodeFlags & NodeFlags.Visible) != 0 && icon->ScaleX > 0;
+        var container = addon->WorldInfoContainer;
+        var canPosition = label != null && icon != null && container != null &&
+            icon->ParentNode == container && label->ParentNode == container && container->ScaleX > 0 && label->ScaleX > 0;
+        var iconWidth = canPosition && icon->IsVisible() ? icon->Width * icon->ScaleX : 0;
         if (canPosition && serverBarLayout is { } layout && layout.Addon == (nint)addon &&
-            layout.Label == (nint)label && layout.Icon == (nint)icon && layout.Applied == BarPositions.Read(label, icon) &&
+            layout.Container == (nint)container && layout.Label == (nint)label && layout.Icon == (nint)icon &&
+            layout.Applied == BarPositions.Read(container, label, icon) &&
+            layout.LabelScale == label->ScaleX && layout.IconWidth == iconWidth && NeighborsArePositioned() &&
             rows.TryGetValue((nint)label, out var active) && ReferenceEquals(active.Mask, mask) &&
             (nint)(byte*)label->OriginalTextPointer == active.Replacement)
             return;
@@ -159,9 +220,9 @@ internal sealed unsafe class DtrWorldMask : IDisposable
         if (label == null)
             return;
 
-        var native = canPosition ? BarPositions.Read(label, icon) : default;
+        var native = canPosition ? BarPositions.Read(container, label, icon) : default;
         RefreshLabel((AtkUnitBase*)addon, label, serverBar: true);
-        if (!canPosition || native.LabelScale <= 0 || !rows.TryGetValue((nint)label, out var row))
+        if (!canPosition || !rows.TryGetValue((nint)label, out var row))
             return;
 
         var originalWidth = GetTextWidth(label, (byte*)row.Original);
@@ -175,18 +236,23 @@ internal sealed unsafe class DtrWorldMask : IDisposable
             AlignmentType.Top or AlignmentType.Center or AlignmentType.Bottom => 0.5f,
             _ => 0f,
         };
-        const float gap = 3;
-        var iconWidth = icon->Width * icon->ScaleX;
-        var right = native.LabelX + (originalWidth + alignment * (native.LabelWidth - originalWidth)) * native.LabelScale;
-        var available = right - native.IconX - iconWidth - gap;
-        if (available <= 0)
-            return;
-
-        // Сохраняем правый край штатной подписи и место, выделенное игрой под мир.
-        // Если псевдоним длиннее, сжимаем только его, чтобы он не перекрыл значок или соседей.
-        var scale = Math.Min(native.LabelScale, available / replacementWidth);
+        var gap = iconWidth > 0 ? 3f : 0f;
+        var scale = label->ScaleX;
+        var textWidth = replacementWidth * scale;
+        var right = native.LabelX + (originalWidth + alignment * (native.LabelWidth - originalWidth)) * scale;
+        var extra = Math.Clamp((int)MathF.Ceiling(iconWidth + gap + textWidth - right), 0,
+            ushort.MaxValue - native.ContainerWidth);
+        // Расширяем секцию мира влево, оставляя правый край и масштаб шрифта игры.
+        // Штатные элементы слева освобождают место, а позиции записей Dalamud рассчитывает сам Dalamud.
+        if (extra != 0)
+        {
+            var shift = extra * container->ScaleX;
+            ShiftNeighbors(container, shift);
+            container->SetXFloat(native.ContainerX - shift);
+            container->SetWidth((ushort)(native.ContainerWidth + extra));
+        }
         var width = Math.Max(native.LabelWidth, replacementWidth);
-        var left = right - replacementWidth * scale;
+        var left = right + extra - textWidth;
         var x = left - alignment * (width - replacementWidth) * scale;
         if (label->Width != width)
         {
@@ -194,14 +260,38 @@ internal sealed unsafe class DtrWorldMask : IDisposable
             // Обновляем обрезку текста после изменения ширины узла.
             label->ApplyTextFlow();
         }
-        if (label->ScaleX != scale)
-            label->SetScaleX(scale);
         if (label->X != x)
             label->SetXFloat(x);
         var iconX = left - iconWidth - gap;
-        if (icon->X != iconX)
+        if (iconWidth > 0 && icon->X != iconX)
             icon->SetXFloat(iconX);
-        serverBarLayout = new((nint)addon, (nint)label, (nint)icon, native, BarPositions.Read(label, icon));
+        serverBarLayout = new((nint)addon, (nint)container, (nint)label, (nint)icon, scale, iconWidth,
+            alignment * (width - replacementWidth),
+            native, BarPositions.Read(container, label, icon));
+    }
+
+    private bool NeighborsArePositioned()
+    {
+        foreach (var (address, position) in shiftedNeighbors)
+            if (((AtkResNode*)address)->X != position.Applied)
+                return false;
+        return true;
+    }
+
+    private void ShiftNeighbors(AtkResNode* container, float shift)
+    {
+        var root = container->ParentNode;
+        if (root == null)
+            return;
+
+        for (var node = root->ChildNode; node != null; node = node->PrevSiblingNode)
+        {
+            if (node->NodeId is not (5 or 7 or 9 or 11 or 14 or 16) || node->X >= container->X)
+                continue;
+            var originalX = node->X;
+            node->SetXFloat(originalX - shift);
+            shiftedNeighbors[(nint)node] = (originalX, node->X);
+        }
     }
 
     private void RestoreServerBarLayout(AddonDtr* addon)
@@ -209,6 +299,7 @@ internal sealed unsafe class DtrWorldMask : IDisposable
         if (serverBarLayout is not { } layout || layout.Addon != (nint)addon)
             return;
 
+        RestoreLabelVisibility(addon);
         serverBarLayout = null;
         var label = addon->WorldText;
         if (label != null && (nint)label == layout.Label)
@@ -217,13 +308,28 @@ internal sealed unsafe class DtrWorldMask : IDisposable
                 label->SetXFloat(layout.Original.LabelX);
             if (label->Width == layout.Applied.LabelWidth && label->Width != layout.Original.LabelWidth)
                 label->SetWidth(layout.Original.LabelWidth);
-            if (label->ScaleX == layout.Applied.LabelScale && label->ScaleX != layout.Original.LabelScale)
-                label->SetScaleX(layout.Original.LabelScale);
         }
 
         var icon = addon->WorldVisitImage;
         if (icon != null && (nint)icon == layout.Icon && icon->X == layout.Applied.IconX && icon->X != layout.Original.IconX)
             icon->SetXFloat(layout.Original.IconX);
+
+        var container = addon->WorldInfoContainer;
+        if (container != null && (nint)container == layout.Container)
+        {
+            if (container->X == layout.Applied.ContainerX && container->X != layout.Original.ContainerX)
+                container->SetXFloat(layout.Original.ContainerX);
+            if (container->Width == layout.Applied.ContainerWidth && container->Width != layout.Original.ContainerWidth)
+                container->SetWidth(layout.Original.ContainerWidth);
+        }
+
+        foreach (var (address, position) in shiftedNeighbors)
+        {
+            var node = (AtkResNode*)address;
+            if (node->X == position.Applied)
+                node->SetXFloat(position.Original);
+        }
+        shiftedNeighbors.Clear();
     }
 
     private static ushort GetTextWidth(AtkTextNode* label, byte* value)
@@ -294,8 +400,14 @@ internal sealed unsafe class DtrWorldMask : IDisposable
     private void OnFinalize(AddonEvent type, AddonArgs args)
     {
         var address = args.Addon.Address;
+        if (args.AddonName == AddonName)
+            serverBarUpdateDepth = 0;
         if (serverBarLayout?.Addon == address)
+        {
+            RestoreLabelVisibility((AddonDtr*)address);
             serverBarLayout = null;
+            shiftedNeighbors.Clear();
+        }
         foreach (var item in rows.Where(row => row.Value.Addon == address).ToArray())
             rows.Remove(item.Key);
     }
@@ -303,10 +415,13 @@ internal sealed unsafe class DtrWorldMask : IDisposable
     public void Dispose()
     {
         lifecycle.UnregisterListener(AddonEvent.PreDraw, AddonNames, OnDraw);
+        lifecycle.UnregisterListener(AddonEvent.PostDraw, AddonName, AfterServerBarDraw);
         lifecycle.UnregisterListener(AddonEvent.PreFinalize, AddonNames, OnFinalize);
-        lifecycle.UnregisterListener(AddonEvent.PostUpdate, AddonName, AfterServerBarUpdate);
-        foreach (var updateEvent in ServerBarUpdateEvents)
+        lifecycle.UnregisterListener(AddonEvent.PostUpdate, AddonName, RefreshAfterUpdate);
+        foreach (var updateEvent in BeforeLayoutEvents)
             lifecycle.UnregisterListener(updateEvent, AddonName, BeforeServerBarUpdate);
+        foreach (var updateEvent in AfterLayoutEvents)
+            lifecycle.UnregisterListener(updateEvent, AddonName, AfterServerBarUpdate);
         chat.LogMessage -= OnLogMessage;
         toast.Toast -= OnToast;
         mask = null;

@@ -3,7 +3,7 @@
     "Author": "neurogl1tch",
     "Name": "ReNamer (Beta)",
     "InternalName": "ReNamer",
-    "AssemblyVersion": "1.4.5.0",
+    "AssemblyVersion": "1.4.6.0",
     "Description": "Client-side privacy controls for FFXIV streams and screenshots. Mask character names, home worlds, and Free Company tags, or hide character details. Use /renamer to open settings.",
     "ApplicableVersion": "any",
     "Tags": [
@@ -18,10 +18,10 @@
     "Punchline": "Mask character names and home worlds on your screen.",
     "AcceptsFeedback": true,
     "RepoUrl": "https://github.com/neurogl1tch/ReNamer",
-    "IconUrl": "https://raw.githubusercontent.com/neurogl1tch/ReNamer/main/icon.png",
-    "DownloadLinkInstall": "https://github.com/neurogl1tch/ReNamer/releases/download/v1.4.5/latest.zip",
-    "DownloadLinkUpdate": "https://github.com/neurogl1tch/ReNamer/releases/download/v1.4.5/latest.zip",
-    "Changelog": "Fixed the display of another player's character alias in the target HUD.\n\nИсправлено отображение псевдонима чужого игрового персонажа в таргете.",
-    "LastUpdate": "1798574531"
+    "IconUrl": "https://cdn.jsdelivr.net/gh/neurogl1tch/ReNamer@v1.4.5/icon.png",
+    "DownloadLinkInstall": "https://github.com/neurogl1tch/ReNamer/releases/download/v1.4.6/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/neurogl1tch/ReNamer/releases/download/v1.4.6/latest.zip",
+    "Changelog": "Fixed how hidden worlds are displayed in the Server Info bar.\n\nИсправлено отображение скрытого сервера в блоке Server Info.",
+    "LastUpdate": "1798578935"
   }
 ]
