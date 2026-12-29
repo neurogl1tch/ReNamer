@@ -1,5 +1,9 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using Dalamud.Game.Addon.Lifecycle;
+using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
+using Dalamud.Game.ClientState.Objects.SubKinds;
+using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Hooking;
 using Dalamud.Plugin.Services;
@@ -14,6 +18,7 @@ internal sealed unsafe class UiTextHook : IDisposable
     private const int MaxBuffers = 8192;
     private const int MaxBufferBytes = 8 * 1024 * 1024;
     private const string CacheKey = "ReNamer.AtkTextNode.SetText.Utf8.v1";
+    private static readonly string[] TargetAddons = ["_TargetInfo", "_TargetInfoMainTarget", "_FocusTargetInfo"];
     private readonly Dictionary<string, nint> buffers;
     private readonly Dictionary<string, nint> inputs = new(StringComparer.Ordinal);
     private readonly Hook<AtkTextNode.Delegates.SetText> hook;
@@ -22,19 +27,26 @@ internal sealed unsafe class UiTextHook : IDisposable
     private readonly CompanyContext companyContext;
     private readonly IObjectTable objects;
     private readonly ITargetManager targets;
+    private readonly IAddonLifecycle lifecycle;
+    private readonly IGameGui gameGui;
+    private readonly Dictionary<(nint Addon, uint Node), TargetLabel> targetLabels = [];
+    private sealed record TargetLabel(nint Node, ulong TargetId, TextMask Mask, nint Original, nint Replacement);
     private TextMask? mask;
     internal SocialListMask? SocialLists { private get; set; }
     private bool reportedError;
+    private bool reportedTargetError;
     private bool reportedLimit;
 
     public UiTextHook(IGameInteropProvider interop, IFramework framework, IPluginLog log,
-        CompanyContext companyContext, IObjectTable objects, ITargetManager targets)
+        CompanyContext companyContext, IObjectTable objects, ITargetManager targets, IAddonLifecycle lifecycle, IGameGui gameGui)
     {
         this.framework = framework;
         this.log = log;
         this.companyContext = companyContext;
         this.objects = objects;
         this.targets = targets;
+        this.lifecycle = lifecycle;
+        this.gameGui = gameGui;
 
         // Игра хранит указатель после вызова SetText и после выгрузки плагина.
         // AppDomain удерживает ограниченный кэш между перезагрузками ReNamer.
@@ -50,12 +62,127 @@ internal sealed unsafe class UiTextHook : IDisposable
         try
         {
             hook.Enable();
+            lifecycle.RegisterListener(AddonEvent.PreDraw, TargetAddons, OnTargetDraw);
+            lifecycle.RegisterListener(AddonEvent.PreFinalize, TargetAddons, OnTargetFinalize);
         }
         catch
         {
             hook.Dispose();
             throw;
         }
+    }
+
+    private static uint TargetNameNodeId(ReadOnlySpan<byte> addonName)
+    {
+        // Текстовые узлы имени в TargetInfo.uld, TargetInfoMainTarget.uld и FocusTargetInfo.uld.
+        if (addonName.SequenceEqual("_TargetInfo"u8))
+            return 16;
+        if (addonName.SequenceEqual("_TargetInfoMainTarget"u8) || addonName.SequenceEqual("_FocusTargetInfo"u8))
+            return 10;
+        return 0;
+    }
+
+    private static uint TargetDetailsNodeId(ReadOnlySpan<byte> addonName)
+    {
+        if (addonName.SequenceEqual("_TargetInfo"u8))
+            return 22;
+        if (addonName.SequenceEqual("_TargetInfoMainTarget"u8))
+            return 16;
+        return 0;
+    }
+
+    private void OnTargetDraw(AddonEvent type, AddonArgs args)
+    {
+        try
+        {
+            RefreshTargetLabels((AtkUnitBase*)args.Addon.Address, args.AddonName);
+        }
+        catch (Exception exception)
+        {
+            if (!reportedTargetError)
+            {
+                reportedTargetError = true;
+                log.Error(exception, "ReNamer: could not refresh the target name.");
+            }
+        }
+    }
+
+    private void RefreshTargetLabels(AtkUnitBase* addon, string addonName)
+    {
+        if (addon == null || !addon->IsReady)
+            return;
+
+        var current = mask is { Config.OtherUi: true } active ? active : null;
+        var target = addonName == "_FocusTargetInfo" ? targets.FocusTarget : targets.Target ?? targets.SoftTarget;
+        var combined = addonName == "_TargetInfo";
+        RefreshTargetLabel(addon, combined ? 16u : 10u, target, current, tagOnly: false);
+        if (addonName != "_FocusTargetInfo" && (current?.Companies.HasRules == true || targetLabels.Count != 0))
+            RefreshTargetLabel(addon, combined ? 22u : 16u, target, current, tagOnly: true);
+    }
+
+    private void RefreshTargetLabel(AtkUnitBase* addon, uint nodeId,
+        IGameObject? target, TextMask? current, bool tagOnly)
+    {
+        var key = ((nint)addon, nodeId);
+        if ((current == null || tagOnly && !current.Companies.HasRules) && !targetLabels.ContainsKey(key))
+            return;
+
+        var node = addon->GetTextNodeById(nodeId);
+        if (node == null)
+            return;
+        var owned = targetLabels.TryGetValue(key, out var saved) && saved.Node == (nint)node &&
+            (nint)(byte*)node->OriginalTextPointer == saved.Replacement;
+        var targetId = target?.GameObjectId ?? 0;
+        if (owned && ReferenceEquals(saved!.Mask, current) && saved.TargetId == targetId)
+            return;
+
+        var input = owned ? MemoryMarshal.CreateReadOnlySpanFromNullTerminated((byte*)saved!.Original)
+            : node->NodeText.AsSpan();
+        if (current != null && target != null && input.Length is > 0 and <= 256)
+        {
+            var caption = SeString.Parse(input);
+            SeString? replacement = null;
+            if (target is IPlayerCharacter player && player.HomeWorld.IsValid)
+            {
+                var name = player.Name.TextValue;
+                var home = player.HomeWorld.Value.Name.ExtractText();
+                var alias = player.GameObjectId == current.ObjectId ? current.DisplayName :
+                    current.FindPlayerAlias(name, home);
+                var displayedWorld = player.CurrentWorld.IsValid && player.CurrentWorld.RowId != player.HomeWorld.RowId
+                    ? player.CurrentWorld.Value.Name.ExtractText() : home;
+                replacement = current.RewriteTargetLabel(caption, name, home, displayedWorld, alias,
+                    player.CompanyTag.TextValue, tagOnly);
+            }
+            else if (!tagOnly && PetOwner.GetAlias(target, objects, current) is { } owner)
+            {
+                replacement = TextMask.RewritePetOwner(caption, owner);
+            }
+
+            if (replacement != null)
+            {
+                var original = owned ? saved!.Original : CacheLabel(input.ToArray());
+                var pointer = CacheLabel(replacement.Encode());
+                if (original != 0 && pointer != 0)
+                {
+                    SetLabel(node, (CStringPointer)(byte*)pointer);
+                    targetLabels[key] = new TargetLabel((nint)node, targetId, current, original, pointer);
+                    return;
+                }
+            }
+        }
+
+        if (owned)
+            SetLabel(node, (CStringPointer)(byte*)saved!.Original);
+        targetLabels.Remove(key);
+    }
+
+    private void OnTargetFinalize(AddonEvent type, AddonArgs args)
+    {
+        var addon = args.Addon.Address;
+        var combined = args.AddonName == "_TargetInfo";
+        targetLabels.Remove((addon, combined ? 16u : 10u));
+        if (args.AddonName != "_FocusTargetInfo")
+            targetLabels.Remove((addon, combined ? 22u : 16u));
     }
 
     public void SetMask(TextMask? value)
@@ -131,6 +258,9 @@ internal sealed unsafe class UiTextHook : IDisposable
             addonName.StartsWith("ContextMenu"u8))
             return false;
         if (addonName.SequenceEqual("_DTR"u8) && ((AddonDtr*)addon)->WorldText == node)
+            return false;
+        if (node->NodeId != 0 &&
+            (node->NodeId == TargetNameNodeId(addonName) || node->NodeId == TargetDetailsNodeId(addonName)))
             return false;
 
         for (var parent = ((AtkResNode*)node)->ParentNode; parent != null; parent = parent->ParentNode)
@@ -255,8 +385,13 @@ internal sealed unsafe class UiTextHook : IDisposable
 
     public void Dispose()
     {
+        lifecycle.UnregisterListener(AddonEvent.PreDraw, TargetAddons, OnTargetDraw);
+        lifecycle.UnregisterListener(AddonEvent.PreFinalize, TargetAddons, OnTargetFinalize);
+        SetMask(null);
+        foreach (var name in TargetAddons)
+            RefreshTargetLabels(gameGui.GetAddonByName<AtkUnitBase>(name), name);
+        targetLabels.Clear();
         hook.Disable();
         hook.Dispose();
-        SetMask(null);
     }
 }

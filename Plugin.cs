@@ -87,7 +87,7 @@ public sealed class Plugin : IDalamudPlugin
 
         try
         {
-            uiHook = new UiTextHook(Interop, Framework, Log, companyContext, Objects, Targets);
+            uiHook = new UiTextHook(Interop, Framework, Log, companyContext, Objects, Targets, Addons, GameGui);
             partyListMask = new PartyListMask(Addons, GameGui, Objects, Party, Data, SeEvaluator, ClientState, Chat, Toast, Log, uiHook);
             socialListMask = new SocialListMask(Addons, GameGui, Data, Objects, PlayerState, Log, uiHook, Toast, SeEvaluator,
                 ClientState, Chat);

@@ -28,7 +28,15 @@ internal sealed unsafe class DtrWorldMask : IDisposable
     private TextMask? mask;
     private HashSet<string>? arrivalTexts;
     private long arrivalUntil;
+    private ServerBarLayout? serverBarLayout;
     private sealed record Row(nint Addon, TextMask Mask, nint Original, nint Replacement);
+    private readonly record struct BarPositions(float LabelX, ushort LabelWidth, float LabelScale, float IconX)
+    {
+        public static BarPositions Read(AtkTextNode* label, AtkImageNode* icon) =>
+            new(label->X, label->Width, label->ScaleX, icon->X);
+    }
+
+    private readonly record struct ServerBarLayout(nint Addon, nint Label, nint Icon, BarPositions Original, BarPositions Applied);
 
     public DtrWorldMask(IAddonLifecycle lifecycle, IGameGui gameGui, IChatGui chat, IToastGui toast,
         ISeStringEvaluator evaluator, UiTextHook text)
@@ -113,6 +121,7 @@ internal sealed unsafe class DtrWorldMask : IDisposable
 
         // Штатный расчёт ширины панели получает настоящее название мира.
         var label = addon->WorldText;
+        RestoreServerBarLayout(addon);
         if (label != null && rows.TryGetValue((nint)label, out var row) && row.Addon == (nint)addon &&
             (nint)(byte*)label->OriginalTextPointer == row.Replacement)
             text.SetLabel(label, (CStringPointer)(byte*)row.Original);
@@ -128,56 +137,93 @@ internal sealed unsafe class DtrWorldMask : IDisposable
 
         if (serverBar)
         {
-            if (((AddonDtr*)addon)->WorldText is var label && label != null)
-                RefreshLabel(addon, label, serverBar: true);
+            RefreshServerBar((AddonDtr*)addon);
             return;
         }
         RefreshBanner(addon, &addon->UldManager, depth: 0);
     }
 
-    private static byte[] FitServerBarLabel(AddonDtr* addon, AtkTextNode* label, byte* original, byte[] replacement)
+    private void RefreshServerBar(AddonDtr* addon)
     {
+        var label = addon->WorldText;
         var icon = addon->WorldVisitImage;
-        if (icon == null || icon->ParentNode != label->ParentNode || label->ScaleX <= 0 ||
-            (icon->NodeFlags & NodeFlags.Visible) == 0 || replacement.Length is 0 or > 128 ||
-            label->AlignmentType is not (AlignmentType.Right or AlignmentType.TopRight or AlignmentType.BottomRight))
-            return replacement;
+        var canPosition = label != null && icon != null && icon->ParentNode == label->ParentNode &&
+            (icon->NodeFlags & NodeFlags.Visible) != 0 && icon->ScaleX > 0;
+        if (canPosition && serverBarLayout is { } layout && layout.Addon == (nint)addon &&
+            layout.Label == (nint)label && layout.Icon == (nint)icon && layout.Applied == BarPositions.Read(label, icon) &&
+            rows.TryGetValue((nint)label, out var active) && ReferenceEquals(active.Mask, mask) &&
+            (nint)(byte*)label->OriginalTextPointer == active.Replacement)
+            return;
 
-        const float gap = 2;
-        var iconRight = icon->X + icon->Width * icon->ScaleX;
-        var labelRight = label->X + label->Width * label->ScaleX;
-        var availableWidth = (labelRight - iconRight - gap) / label->ScaleX;
-        var maxWidth = Math.Min(availableWidth, Math.Min(label->Width, GetTextWidth(label, original)));
-        if (maxWidth <= 0)
-            return replacement;
+        RestoreServerBarLayout(addon);
+        if (label == null)
+            return;
 
-        // Неразрывные пробелы приближают правовыровненный текст к иконке внутри штатной рамки.
-        // Измеряем строку шрифтом игры, чтобы добавленный отступ не занял больше места, чем исходный мир.
-        const int maxPadding = 12;
-        ReadOnlySpan<byte> space = "\u00A0"u8;
-        Span<byte> buffer = stackalloc byte[replacement.Length + space.Length * maxPadding + 1];
-        replacement.CopyTo(buffer);
-        buffer[replacement.Length] = 0;
-        fixed (byte* candidate = buffer)
+        var native = canPosition ? BarPositions.Read(label, icon) : default;
+        RefreshLabel((AtkUnitBase*)addon, label, serverBar: true);
+        if (!canPosition || native.LabelScale <= 0 || !rows.TryGetValue((nint)label, out var row))
+            return;
+
+        var originalWidth = GetTextWidth(label, (byte*)row.Original);
+        var replacementWidth = GetTextWidth(label, (byte*)row.Replacement);
+        if (originalWidth == 0 || replacementWidth == 0)
+            return;
+
+        var alignment = label->AlignmentType switch
         {
-            var startWidth = GetTextWidth(label, candidate);
-            var acceptedLength = replacement.Length;
-            if (startWidth == 0 || startWidth >= maxWidth)
-                return replacement;
+            AlignmentType.TopRight or AlignmentType.Right or AlignmentType.BottomRight => 1f,
+            AlignmentType.Top or AlignmentType.Center or AlignmentType.Bottom => 0.5f,
+            _ => 0f,
+        };
+        const float gap = 3;
+        var iconWidth = icon->Width * icon->ScaleX;
+        var right = native.LabelX + (originalWidth + alignment * (native.LabelWidth - originalWidth)) * native.LabelScale;
+        var available = right - native.IconX - iconWidth - gap;
+        if (available <= 0)
+            return;
 
-            for (var index = 0; index < maxPadding; index++)
-            {
-                var end = replacement.Length + index * space.Length;
-                space.CopyTo(buffer[end..]);
-                buffer[end + space.Length] = 0;
-                var width = GetTextWidth(label, candidate);
-                if (width > maxWidth || width <= startWidth)
-                    break;
-                acceptedLength = end + space.Length;
-            }
-
-            return acceptedLength == replacement.Length ? replacement : buffer[..acceptedLength].ToArray();
+        // Сохраняем правый край штатной подписи и место, выделенное игрой под мир.
+        // Если псевдоним длиннее, сжимаем только его, чтобы он не перекрыл значок или соседей.
+        var scale = Math.Min(native.LabelScale, available / replacementWidth);
+        var width = Math.Max(native.LabelWidth, replacementWidth);
+        var left = right - replacementWidth * scale;
+        var x = left - alignment * (width - replacementWidth) * scale;
+        if (label->Width != width)
+        {
+            label->SetWidth(width);
+            // Обновляем обрезку текста после изменения ширины узла.
+            label->ApplyTextFlow();
         }
+        if (label->ScaleX != scale)
+            label->SetScaleX(scale);
+        if (label->X != x)
+            label->SetXFloat(x);
+        var iconX = left - iconWidth - gap;
+        if (icon->X != iconX)
+            icon->SetXFloat(iconX);
+        serverBarLayout = new((nint)addon, (nint)label, (nint)icon, native, BarPositions.Read(label, icon));
+    }
+
+    private void RestoreServerBarLayout(AddonDtr* addon)
+    {
+        if (serverBarLayout is not { } layout || layout.Addon != (nint)addon)
+            return;
+
+        serverBarLayout = null;
+        var label = addon->WorldText;
+        if (label != null && (nint)label == layout.Label)
+        {
+            if (label->X == layout.Applied.LabelX && label->X != layout.Original.LabelX)
+                label->SetXFloat(layout.Original.LabelX);
+            if (label->Width == layout.Applied.LabelWidth && label->Width != layout.Original.LabelWidth)
+                label->SetWidth(layout.Original.LabelWidth);
+            if (label->ScaleX == layout.Applied.LabelScale && label->ScaleX != layout.Original.LabelScale)
+                label->SetScaleX(layout.Original.LabelScale);
+        }
+
+        var icon = addon->WorldVisitImage;
+        if (icon != null && (nint)icon == layout.Icon && icon->X == layout.Applied.IconX && icon->X != layout.Original.IconX)
+            icon->SetXFloat(layout.Original.IconX);
     }
 
     private static ushort GetTextWidth(AtkTextNode* label, byte* value)
@@ -231,8 +277,6 @@ internal sealed unsafe class DtrWorldMask : IDisposable
         {
             var originalPointer = owned ? previous!.Original : text.CacheLabel(original.ToArray());
             var bytes = replacement.Encode();
-            if (serverBar && originalPointer != 0)
-                bytes = FitServerBarLabel((AddonDtr*)addon, node, (byte*)originalPointer, bytes);
             var replacementPointer = text.CacheLabel(bytes);
             if (originalPointer != 0 && replacementPointer != 0)
             {
@@ -250,6 +294,8 @@ internal sealed unsafe class DtrWorldMask : IDisposable
     private void OnFinalize(AddonEvent type, AddonArgs args)
     {
         var address = args.Addon.Address;
+        if (serverBarLayout?.Addon == address)
+            serverBarLayout = null;
         foreach (var item in rows.Where(row => row.Value.Addon == address).ToArray())
             rows.Remove(item.Key);
     }

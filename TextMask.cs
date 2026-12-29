@@ -394,6 +394,50 @@ internal sealed class TextMask(string name, string world, uint worldId, ulong ob
         return current.RewriteWorldOnly(renamed ?? source) ?? renamed;
     }
 
+    internal SeString? RewriteTargetLabel(SeString source, string name, string home, string displayedWorld,
+        string? alias, string companyTag, bool tagOnly)
+    {
+        var label = SocialText(source);
+        var tag = FindTargetTag(label, companyTag);
+        var displayTag = tag != null ? Companies.FindTagForPlayer(companyTag, name, home) : null;
+        if (tagOnly)
+        {
+            return tag is { } field && displayTag != null && displayTag != companyTag &&
+                label.AsSpan().Trim().SequenceEqual(label.AsSpan(field.Start - 1, field.End - field.Start + 2))
+                ? ReplaceSocialName(source, field.Start, field.End, displayTag) : null;
+        }
+
+        // В обычном таргете имя и тег FC могут находиться в одной строке.
+        // Убираем тег только из строки для поиска, сохраняя исходные позиции имени и форматирование HUD.
+        var nameLabel = tag is { } suffix ? label.Remove(suffix.Start - 1, suffix.End - suffix.Start + 2) : label;
+        var range = FindPartyName(nameLabel, name, home) ??
+            (displayedWorld != home ? FindPartyName(nameLabel, name, displayedWorld) : null);
+        if (range == null || tag is { } trailing && range.Value.End >= trailing.Start)
+            return null;
+
+        SeString? renamed = null;
+        if (tag is { } company && displayTag != null && displayTag != companyTag)
+            renamed = ReplaceSocialName(source, company.Start, company.End, displayTag);
+        if (alias != null && alias != name)
+            renamed = ReplaceSocialName(renamed ?? source, range.Value.Start, range.Value.End, alias) ?? renamed;
+        return RewriteWorldOnly(renamed ?? source) ?? renamed;
+    }
+
+    private static (int Start, int End)? FindTargetTag(string label, string tag)
+    {
+        if (tag.Length == 0)
+            return null;
+
+        for (var start = 1; start < label.Length - tag.Length; start++)
+        {
+            var closing = label[start - 1] switch { '<' => '>', '«' => '»', '《' => '》', '‹' => '›', '〈' => '〉', _ => '\0' };
+            if (closing != '\0' && label[start + tag.Length] == closing &&
+                label.AsSpan(start, tag.Length).SequenceEqual(tag))
+                return (start, start + tag.Length);
+        }
+        return null;
+    }
+
     internal static (int Start, int End)? FindPartyName(string label, string name, string world)
     {
         var trimmed = TrimSocialDecoration(label.AsSpan());
