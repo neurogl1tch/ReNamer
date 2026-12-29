@@ -30,7 +30,7 @@ internal sealed class TextMask(string name, string world, uint worldId, ulong ob
     public string DisplayName { get; } = config.Hide ? "" :
         string.Join(" ", new[] { Part(config.FirstName), Part(config.LastName) }
             .Select(part => part.Replace(" ", "")).Where(part => part.Length != 0));
-    private const string DisplayWorld = "Hidden";
+    private const string DisplayWorld = "Hidden World";
 
     private bool ShouldMaskPlayerWorld(string homeWorld) => VisitedWorld.Length != 0 &&
         homeWorld.Equals(VisitedWorld, StringComparison.OrdinalIgnoreCase) ? Config.MaskVisitedWorld : Config.MaskHomeWorld;

@@ -1,4 +1,4 @@
-# ReNamer 0.5 (Beta)
+# ReNamer 0.5.1 (Beta)
 
 [English](#english) · [Русский](#русский)
 
@@ -18,7 +18,7 @@ ReNamer helps protect your privacy on FFXIV streams and screenshots. It can repl
 3. Open the Dalamud plugin installer, search for **ReNamer (Beta)**, and install it.
 4. Open `/renamer` to set your aliases and turn on **Enabled**. To switch to Russian, choose **Language → Русский**.
 
-Use **Hide home world** and **Hide visited world** to show `Hidden` in place of each world name.
+Use **Hide home world** and **Hide visited world** to show `Hidden World` in place of each world name.
 
 ### Known issues
 
@@ -42,7 +42,7 @@ ReNamer помогает скрывать данные на стримах и с
 3. В списке плагинов Dalamud найдите **ReNamer (Beta)** и установите его.
 4. Откройте `/renamer`, задайте псевдонимы и включите **Enabled**. Для русского языка выберите **Language → Русский**.
 
-Чекбоксы **Скрывать домашний мир** и **Скрывать гостевой мир** заменяют соответствующие названия на `Hidden`.
+Чекбоксы **Скрывать домашний мир** и **Скрывать гостевой мир** заменяют соответствующие названия на `Hidden World`.
 
 ### Известные ограничения
 

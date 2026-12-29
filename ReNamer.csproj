@@ -5,8 +5,11 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <DefaultItemExcludes>$(DefaultItemExcludes);.build/**</DefaultItemExcludes>
-    <Version>0.5</Version>
+    <Version>0.5.1</Version>
     <Authors>neurogl1tch</Authors>
     <Company>neurogl1tch</Company>
   </PropertyGroup>
+  <ItemGroup>
+    <None Include="icon.png" CopyToOutputDirectory="PreserveNewest" TargetPath="images/icon.png" />
+  </ItemGroup>
 </Project>
