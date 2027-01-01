@@ -153,6 +153,11 @@ internal sealed unsafe class UiTextHook : IDisposable
                 replacement = current.RewriteTargetLabel(caption, name, home, displayedWorld, alias,
                     player.CompanyTag.TextValue, tagOnly);
             }
+            else if (!tagOnly && current.Config.MaskRetainerNames && RetainerMask.IsOwnRetainer(target))
+            {
+                replacement = TextMask.RewritePartyLabel(caption,
+                    new PlayerAlias(target.Name.TextValue, "", RetainerMask.HiddenName), current);
+            }
             else if (!tagOnly && PetOwner.GetAlias(target, objects, current) is { } owner)
             {
                 replacement = TextMask.RewritePetOwner(caption, owner);

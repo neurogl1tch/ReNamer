@@ -12,6 +12,8 @@ public sealed record Configuration : IPluginConfiguration
     public string LastName { get; set; } = "Player";
     public bool MaskHomeWorld { get; set; } = true;
     public bool MaskVisitedWorld { get; set; }
+    public bool MaskRetainerNames { get; set; }
+    public bool MaskMarketRetainerNames { get; set; }
     public bool NamePlate { get; set; } = true;
     public bool Chat { get; set; } = true;
     public bool Party { get; set; } = true;
@@ -42,6 +44,6 @@ public enum CharacterDetails
 
 public sealed record PlayerAlias(string Name, string HomeWorld, string Alias);
 
-public sealed record CompanyAlias(string HomeWorld, string Tag, string DisplayTag);
+public sealed record CompanyAlias(string HomeWorld, string Tag, string DisplayTag, string DisplayCompanyName = "");
 
 public sealed record PlayerCompanyAlias(string PlayerName, string HomeWorld, string DisplayTag);

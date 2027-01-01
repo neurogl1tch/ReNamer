@@ -318,7 +318,8 @@ internal sealed class TextMask(string name, string world, uint worldId, ulong ob
             var start = offset + match;
             var end = start + world.Length;
             if ((start == 0 || !IsWord(label[start - 1])) && (end == label.Length || !IsWord(label[end])))
-                return ReplaceSocialName(caption, start, end, DisplayWorld);
+                // В отдельной строке карточки скрываем подпись целиком, включая дата-центр.
+                return ReplaceSocialName(caption, 0, label.Length, DisplayWorld);
             offset = end;
         }
 

@@ -39,6 +39,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly PartyListMask? partyListMask;
     private readonly SocialListMask? socialListMask;
     private readonly DtrWorldMask? dtrWorldMask;
+    private readonly RetainerMask? retainerMask;
     private readonly CharacterDetailsMask characterDetailsMask;
     private readonly CompanyContext companyContext;
     private volatile TextMask? mask;
@@ -90,9 +91,11 @@ public sealed class Plugin : IDalamudPlugin
             uiHook = new UiTextHook(Interop, Framework, Log, companyContext, Objects, Targets, Addons, GameGui);
             partyListMask = new PartyListMask(Addons, GameGui, Objects, Party, Data, SeEvaluator, ClientState, Chat, Toast, Log, uiHook);
             socialListMask = new SocialListMask(Addons, GameGui, Data, Objects, PlayerState, Log, uiHook, Toast, SeEvaluator,
-                ClientState, Chat);
+                ClientState, Chat, companyContext);
             uiHook.SocialLists = socialListMask;
             dtrWorldMask = new DtrWorldMask(Addons, GameGui, Chat, Toast, SeEvaluator, uiHook);
+            retainerMask = new RetainerMask(Addons, GameGui, Targets, uiHook);
+            retainerMask.Register();
         }
         catch (Exception exception)
         {
@@ -205,6 +208,7 @@ public sealed class Plugin : IDalamudPlugin
         uiHook?.SetMask(value);
         partyListMask?.SetMask(value);
         socialListMask?.SetMask(value);
+        retainerMask?.SetMask(value);
         if (!retainWorldHud)
             dtrWorldMask?.SetMask(value);
         characterDetailsMask.SetFields(value?.Config.HiddenCharacterDetails ?? CharacterDetails.None);
@@ -219,6 +223,11 @@ public sealed class Plugin : IDalamudPlugin
 
         foreach (var handler in handlers)
         {
+            if (current.Config.MaskRetainerNames && RetainerMask.IsOwnRetainer(handler.GameObject))
+            {
+                handler.Name = new SeStringBuilder().AddText(RetainerMask.HiddenName).Build();
+                continue;
+            }
             if (current.ObjectId != 0 && handler.GameObjectId == current.ObjectId)
                 handler.Name = new SeStringBuilder().AddText(current.DisplayName).Build();
             else if (current.HasPlayerAliases && handler.PlayerCharacter is { } player &&
@@ -307,7 +316,14 @@ public sealed class Plugin : IDalamudPlugin
                         }
                         finally
                         {
-                            socialListMask?.Dispose();
+                            try
+                            {
+                                retainerMask?.Dispose();
+                            }
+                            finally
+                            {
+                                socialListMask?.Dispose();
+                            }
                         }
                     }
                     finally

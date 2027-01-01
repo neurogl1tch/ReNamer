@@ -14,8 +14,9 @@ internal sealed class CompanyMasks
     {
         rules = (entries ?? []).OfType<CompanyAlias>().Where(IsValid).ToArray();
         personalRules = (personalEntries ?? []).OfType<PlayerCompanyAlias>().Where(IsValid).ToArray();
-        tokens = rules.Select(rule => rule.Tag).Distinct(StringComparer.Ordinal)
+        tokens = rules.Where(rule => !string.IsNullOrEmpty(rule.DisplayTag)).Select(rule => rule.Tag).Distinct(StringComparer.Ordinal)
             .Select(Encoding.UTF8.GetBytes).ToArray();
+        HasNameRules = rules.Any(rule => !string.IsNullOrEmpty(rule.DisplayCompanyName));
     }
 
     public bool MightMatch(ReadOnlySpan<byte> text)
@@ -33,7 +34,7 @@ internal sealed class CompanyMasks
     {
         foreach (var rule in rules)
         {
-            if (rule.Tag == tag && rule.DisplayTag.Length != 0)
+            if (rule.Tag == tag && !string.IsNullOrEmpty(rule.DisplayTag))
                 return true;
         }
 
@@ -42,11 +43,14 @@ internal sealed class CompanyMasks
 
     public bool HasPersonalRules => personalRules.Length != 0;
     public bool HasRules => rules.Length != 0 || HasPersonalRules;
+    public bool HasNameRules { get; }
 
     public string? FindTagForPlayer(string tag, string playerName, string world)
     {
         var personal = FindPersonal(playerName, world);
-        return personal is { DisplayTag.Length: > 0 } ? personal.DisplayTag : Find(world, tag)?.DisplayTag;
+        if (personal is { DisplayTag.Length: > 0 })
+            return personal.DisplayTag;
+        return Find(world, tag) is { DisplayTag.Length: > 0 } rule ? rule.DisplayTag : null;
     }
 
     private PlayerCompanyAlias? FindPersonal(string playerName, string world)
@@ -80,7 +84,10 @@ internal sealed class CompanyMasks
     }
 
     public static bool IsValid(CompanyAlias rule) =>
-        IsField(rule.HomeWorld) && IsField(rule.Tag) && IsField(rule.DisplayTag);
+        IsField(rule.HomeWorld) && IsField(rule.Tag) &&
+        (string.IsNullOrEmpty(rule.DisplayTag) || IsField(rule.DisplayTag)) &&
+        (string.IsNullOrEmpty(rule.DisplayCompanyName) || IsField(rule.DisplayCompanyName)) &&
+        (!string.IsNullOrEmpty(rule.DisplayTag) || !string.IsNullOrEmpty(rule.DisplayCompanyName));
 
     public static bool IsValid(PlayerCompanyAlias rule) =>
         IsField(rule.PlayerName) && rule.PlayerName.IndexOf(' ') is > 0 &&
@@ -91,6 +98,21 @@ internal sealed class CompanyMasks
     private static bool IsField(string? value) =>
         value is { Length: > 0 and <= 128 } &&
         value.AsSpan().Trim().SequenceEqual(value) && !value.Any(char.IsControl);
+
+    public static SeString? RewriteName(SeString caption, string companyName, string displayName)
+    {
+        if (companyName.Length == 0 || displayName.Length == 0 || companyName == displayName)
+            return null;
+
+        var label = TextMask.SocialText(caption);
+        var field = label.AsSpan().Trim();
+        if (field.SequenceEqual(companyName))
+        {
+            var start = label.Length - label.AsSpan().TrimStart().Length;
+            return TextMask.ReplaceSocialName(caption, start, start + field.Length, displayName);
+        }
+        return null;
+    }
 
     public static byte[]? Rewrite(ReadOnlySpan<byte> source, string originalTag, string displayTag, string companyName)
     {

@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <DefaultItemExcludes>$(DefaultItemExcludes);.build/**</DefaultItemExcludes>
-    <Version>1.4.6</Version>
+    <Version>1.4.7</Version>
     <Authors>neurogl1tch</Authors>
     <Company>neurogl1tch</Company>
   </PropertyGroup>

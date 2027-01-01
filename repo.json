@@ -3,7 +3,7 @@
     "Author": "neurogl1tch",
     "Name": "ReNamer (Beta)",
     "InternalName": "ReNamer",
-    "AssemblyVersion": "1.4.6.0",
+    "AssemblyVersion": "1.4.7.0",
     "Description": "Client-side privacy controls for FFXIV streams and screenshots. Mask character names, home worlds, and Free Company tags, or hide character details. Use /renamer to open settings.",
     "ApplicableVersion": "any",
     "Tags": [
@@ -19,9 +19,9 @@
     "AcceptsFeedback": true,
     "RepoUrl": "https://github.com/neurogl1tch/ReNamer",
     "IconUrl": "https://cdn.jsdelivr.net/gh/neurogl1tch/ReNamer@v1.4.5/icon.png",
-    "DownloadLinkInstall": "https://github.com/neurogl1tch/ReNamer/releases/download/v1.4.6/latest.zip",
-    "DownloadLinkUpdate": "https://github.com/neurogl1tch/ReNamer/releases/download/v1.4.6/latest.zip",
-    "Changelog": "Fixed how hidden worlds are displayed in the Server Info bar.\n\nИсправлено отображение скрытого сервера в блоке Server Info.",
-    "LastUpdate": "1798578935"
+    "DownloadLinkInstall": "https://github.com/neurogl1tch/ReNamer/releases/download/v1.4.7/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/neurogl1tch/ReNamer/releases/download/v1.4.7/latest.zip",
+    "Changelog": "- Added separate options to hide your retainers’ names and retainer names on the Market Board.\n- Added a Free Company name alias and fixed overlap between the name and tag.\n- Minor changes to the plugin interface.\n\n- Добавлены отдельные настройки скрытия имён своих слуг и имён слуг на рынке.\n- Добавлено переименование названия FC и исправлено наложение тега на название.\n- Мелкие изменения интерфейса плагина.",
+    "LastUpdate": "1798834757"
   }
 ]

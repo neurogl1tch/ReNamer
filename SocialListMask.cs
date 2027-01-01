@@ -23,7 +23,9 @@ internal sealed unsafe class SocialListMask : IDisposable
 {
     private static readonly string[] AddonNames =
         ["FriendList", "FriendGroupEdit", "SelectYesno", "FreeCompany", "FreeCompanyMember", "TeleportHousingFriend", "HousingSelectHouse",
-            "Trade", "CharaCard", "HousingGuestBook", "MansionSelectRoom", "HousingSelectRoom", "_ScreenText", "ScreenText", "_WideText"];
+            "Trade", "CharaCard", "FreeCompanyProfile", "CharacterInspect", "HousingGuestBook", "MansionSelectRoom",
+            "HousingSelectRoom", "_ScreenText", "ScreenText", "_WideText"];
+    private static readonly string[] CompanyHeaderAddons = ["FreeCompany", "FreeCompanyProfile"];
     private const uint FriendGroupNameNode = 3; // FriendGroupEdit.uld, next to the Name label.
     private const uint FriendGroupAssignedLog = 317;
     private static readonly uint[] FriendConfirmationTexts = [126, 127, 128, 129, 149, 12742];
@@ -39,6 +41,7 @@ internal sealed unsafe class SocialListMask : IDisposable
     private readonly ISeStringEvaluator evaluator;
     private readonly IClientState clientState;
     private readonly IChatGui chat;
+    private readonly CompanyContext companyContext;
     private long friendDialogUntil;
     private Character? recentFriend;
     private long assignmentUntil;
@@ -46,13 +49,20 @@ internal sealed unsafe class SocialListMask : IDisposable
     private PlayerMessageTemplate? assignmentTemplate;
     private PlayerMessageTemplate[]? confirmations;
     private TextMask? mask;
+    private (nint Addon, nint Icon, float OriginalX, float AppliedX)? cardWorldIcon;
+    private bool cardIconHiddenForDraw;
+    private readonly Dictionary<nint, CompanyHeaderLayout> companyHeaders = [];
     private bool reportedError;
-    private sealed record Row(nint Addon, TextMask Mask, nint Original, nint Replacement);
+    private sealed record Row(nint Addon, TextMask Mask, nint Original, nint Replacement, CompanyInfo? Company = null);
+    private readonly record struct CompanyHeaderLayout(nint Name, nint Tag, float NativeTagX, float TagX,
+        ushort NameWidth, ushort AppliedNameWidth, TextFlags NameFlags, TextFlags TagFlags,
+        TextFlags AppliedNameFlags, TextFlags AppliedTagFlags, bool TagHidden);
     private readonly record struct Character(ulong ContentId, ushort WorldId, string Name, string World, string? DisplayWorld = null);
     private delegate Character? ResolveLabel(SeString caption);
 
     public SocialListMask(IAddonLifecycle lifecycle, IGameGui gameGui, IDataManager data, IObjectTable objects, IPlayerState playerState,
-        IPluginLog log, UiTextHook text, IToastGui toast, ISeStringEvaluator evaluator, IClientState clientState, IChatGui chat)
+        IPluginLog log, UiTextHook text, IToastGui toast, ISeStringEvaluator evaluator, IClientState clientState, IChatGui chat,
+        CompanyContext companyContext)
     {
         this.lifecycle = lifecycle;
         this.gameGui = gameGui;
@@ -65,8 +75,11 @@ internal sealed unsafe class SocialListMask : IDisposable
         this.evaluator = evaluator;
         this.clientState = clientState;
         this.chat = chat;
+        this.companyContext = companyContext;
         lifecycle.RegisterListener(AddonEvent.PostRequestedUpdate, OnDraw);
         lifecycle.RegisterListener(AddonEvent.PreDraw, OnDraw);
+        lifecycle.RegisterListener(AddonEvent.PostDraw, "CharaCard", AfterCharaCardDraw);
+        lifecycle.RegisterListener(AddonEvent.PostDraw, CompanyHeaderAddons, AfterCompanyHeaderDraw);
         lifecycle.RegisterListener(AddonEvent.PreFinalize, OnFinalize);
         toast.Toast += OnToast;
         toast.QuestToast += OnQuestToast;
@@ -106,7 +119,7 @@ internal sealed unsafe class SocialListMask : IDisposable
     {
         try
         {
-            Refresh((AtkUnitBase*)args.Addon.Address);
+            Refresh((AtkUnitBase*)args.Addon.Address, drawing: type == AddonEvent.PreDraw);
         }
         catch (Exception exception)
         {
@@ -117,9 +130,10 @@ internal sealed unsafe class SocialListMask : IDisposable
         }
     }
 
-    private void Refresh(AtkUnitBase* addon)
+    private void Refresh(AtkUnitBase* addon, bool drawing = false)
     {
-        if (addon == null || !addon->IsReady || (mask == null && rows.Count == 0))
+        if (addon == null || !addon->IsReady ||
+            (mask == null && rows.Count == 0 && cardWorldIcon == null && companyHeaders.Count == 0))
             return;
 
         var name = addon->Name;
@@ -127,9 +141,26 @@ internal sealed unsafe class SocialListMask : IDisposable
         ReadOnlySpan<byte> addonName = terminator < 0 ? name : name[..terminator];
         if (addonName.SequenceEqual("CharaCard"u8))
         {
-            RefreshCharaCard(addon);
+            RefreshCharaCard(addon, drawing);
             return;
         }
+        var companyNames = mask?.Companies.HasNameRules == true;
+        // Текстовые поля с названием в FreeCompany.uld, FreeCompanyProfile.uld и CharacterInspect.uld.
+        if (addonName.SequenceEqual("FreeCompanyProfile"u8))
+        {
+            RefreshCompanyHeader(addon, 7, 8, companyNames ? companyContext.ReadProfile() : null, drawing);
+            return;
+        }
+        if (addonName.SequenceEqual("CharacterInspect"u8))
+        {
+            var company = companyNames ? companyContext.ReadInspect()?.Company : null;
+            RefreshCompanyName(addon, addon->GetTextNodeById(35), company);
+            RefreshCompanyName(addon, addon->GetTextNodeById(36), company);
+            return;
+        }
+        if (addonName.SequenceEqual("FreeCompany"u8))
+            RefreshCompanyHeader(addon, 8, 9, companyNames ? companyContext.ReadOwn() : null, drawing);
+
         if (addonName.SequenceEqual("FriendGroupEdit"u8) || addonName.SequenceEqual("SelectYesno"u8))
         {
             RefreshFriendDialog(addon, addonName.SequenceEqual("FriendGroupEdit"u8));
@@ -180,7 +211,7 @@ internal sealed unsafe class SocialListMask : IDisposable
         RefreshVisibleNames(addon, &addon->UldManager, Resolve, depth: 0, allowFormattedName: true, roster: roster);
     }
 
-    private void RefreshCharaCard(AtkUnitBase* addon)
+    private void RefreshCharaCard(AtkUnitBase* addon, bool drawing)
     {
         var agent = AgentCharaCard.Instance();
         var card = agent == null ? null : agent->Data;
@@ -191,17 +222,225 @@ internal sealed unsafe class SocialListMask : IDisposable
 
         // CharacterCard.uld keeps the identity header separate from the search comment.
         RefreshHeader(5);
-        RefreshHeader(6, worldField: true);
+        RefreshCardWorld(addon, current, name, world, drawing);
         RefreshHeader(7);
 
-        void RefreshHeader(uint nodeId, bool worldField = false)
+        var fcHeader = addon->GetNodeById(9);
+        if (fcHeader != null && (int)fcHeader->Type >= 1000 && fcHeader->GetComponent() is var fc && fc != null)
+        {
+            CompanyInfo? company = null;
+            if (current?.Companies.HasNameRules == true && card != null && world.Length != 0)
+            {
+                var member = card->ContentId == playerState.ContentId ? objects.LocalPlayer :
+                    objects.SearchByEntityId(card->EntityId) as IPlayerCharacter;
+                if (member != null && member.HomeWorld.RowId == card->WorldId && member.Name.TextValue == name)
+                    company = CompanyContext.ReadCharacter(member, card->FreeCompany.ToString());
+            }
+            RefreshCompanyName(addon, fc->GetTextNodeById(2), company);
+        }
+
+        void RefreshHeader(uint nodeId)
         {
             var header = addon->GetNodeById(nodeId);
             if (header != null && (int)header->Type >= 1000 && header->GetComponent() is var component && component != null)
                 RefreshVisibleNames(addon, &component->UldManager, static _ => null, depth: 0,
-                    allowFormattedName: true, rewrite: caption => worldField
-                        ? current?.RewriteCharaCardWorld(caption, name, world)
-                        : current?.RewriteCharaCardLabel(caption, name, world));
+                    allowFormattedName: true, rewrite: caption => current?.RewriteCharaCardLabel(caption, name, world));
+        }
+    }
+
+    private void RefreshCompanyHeader(AtkUnitBase* addon, uint nameId, uint tagId, CompanyInfo? company, bool drawing)
+    {
+        var name = addon->GetTextNodeById(nameId);
+        var tag = addon->GetTextNodeById(tagId);
+        var key = (nint)addon;
+        var hasLayout = companyHeaders.TryGetValue(key, out var layout);
+        if (hasLayout && (layout.Name != (nint)name || layout.Tag != (nint)tag))
+        {
+            companyHeaders.Remove(key);
+            hasLayout = false;
+        }
+
+        RefreshCompanyName(addon, name, company);
+        if (name == null || tag == null || tag->ParentNode != name->ParentNode ||
+            !tag->IsVisible() || tag->Y >= name->Y + name->Height || tag->Y + tag->Height <= name->Y ||
+            name->ScaleX <= 0 || !rows.TryGetValue((nint)name, out var row) || row.Company == null ||
+            (nint)(byte*)name->OriginalTextPointer != row.Replacement)
+        {
+            if (hasLayout)
+                RestoreCompanyHeader(key, name, tag, layout);
+            return;
+        }
+
+        const float gap = 4;
+        var nativeWidth = hasLayout && name->Width == layout.AppliedNameWidth ? layout.NameWidth : name->Width;
+        var nativeNameFlags = hasLayout && name->TextFlags == layout.AppliedNameFlags ? layout.NameFlags : name->TextFlags;
+        var nativeTagFlags = hasLayout && tag->TextFlags == layout.AppliedTagFlags ? layout.TagFlags : tag->TextFlags;
+        var maxNameWidth = (ushort)Math.Max(1, nativeWidth - MathF.Ceiling(gap / name->ScaleX));
+        var nameWidth = MeasureCompanyText(name);
+        var tagWidth = MeasureCompanyText(tag);
+        var truncateName = nameWidth > maxNameWidth;
+        var appliedNameWidth = truncateName ? maxNameWidth : nativeWidth;
+        var nameFlags = truncateName ? nativeNameFlags | TextFlags.Ellipsis : nativeNameFlags;
+        var tagFlags = tagWidth > tag->Width ? nativeTagFlags | TextFlags.Ellipsis : nativeTagFlags;
+        if (name->Width != appliedNameWidth || name->TextFlags != nameFlags)
+        {
+            name->SetWidth(appliedNameWidth);
+            name->TextFlags = nameFlags;
+            name->ApplyTextFlow();
+        }
+        if (tag->TextFlags != tagFlags)
+        {
+            tag->TextFlags = tagFlags;
+            tag->ApplyTextFlow();
+        }
+
+        var drawnNameWidth = Math.Min(nameWidth, appliedNameWidth);
+        var nativeTagX = hasLayout && tag->X == layout.TagX ? layout.NativeTagX : tag->X;
+        var tagX = name->X + drawnNameWidth * name->ScaleX + gap;
+        if (tag->X != tagX)
+            tag->SetXFloat(tagX);
+
+        // Координаты экрана обновляются отдельно от X. Пропускаем тег на кадре, где они ещё пересекаются.
+        var tagHidden = hasLayout && layout.TagHidden;
+        var nameRight = name->ScreenX + drawnNameWidth * name->Transform.M11;
+        if (drawing && tag->ScreenX < nameRight - 0.5f && !tag->IsDrawDisabled)
+        {
+            tag->IsDrawDisabled = true;
+            tagHidden = true;
+        }
+        companyHeaders[key] = new((nint)name, (nint)tag, nativeTagX, tag->X, nativeWidth, appliedNameWidth,
+            nativeNameFlags, nativeTagFlags, nameFlags, tagFlags, tagHidden);
+    }
+
+    private static ushort MeasureCompanyText(AtkTextNode* label)
+    {
+        ushort width = 0, height = 0;
+        label->GetTextDrawSize(&width, &height, label->OriginalTextPointer);
+        return width;
+    }
+
+    private void RestoreCompanyHeader(nint key, AtkTextNode* name, AtkTextNode* tag, CompanyHeaderLayout layout)
+    {
+        if (tag->X == layout.TagX && tag->X != layout.NativeTagX)
+            tag->SetXFloat(layout.NativeTagX);
+        var width = name->Width == layout.AppliedNameWidth ? layout.NameWidth : name->Width;
+        var nameFlags = name->TextFlags == layout.AppliedNameFlags ? layout.NameFlags : name->TextFlags;
+        if (name->Width != width || name->TextFlags != nameFlags)
+        {
+            name->SetWidth(width);
+            name->TextFlags = nameFlags;
+            name->ApplyTextFlow();
+        }
+        if (tag->TextFlags == layout.AppliedTagFlags && tag->TextFlags != layout.TagFlags)
+        {
+            tag->TextFlags = layout.TagFlags;
+            tag->ApplyTextFlow();
+        }
+        if (layout.TagHidden)
+            tag->IsDrawDisabled = false;
+        companyHeaders.Remove(key);
+    }
+
+    private void AfterCompanyHeaderDraw(AddonEvent type, AddonArgs args)
+    {
+        var key = args.Addon.Address;
+        if (!companyHeaders.TryGetValue(key, out var layout) || !layout.TagHidden)
+            return;
+        ((AtkTextNode*)layout.Tag)->IsDrawDisabled = false;
+        companyHeaders[key] = layout with { TagHidden = false };
+    }
+
+    private void RefreshCompanyName(AtkUnitBase* addon, AtkTextNode* node, CompanyInfo? company)
+    {
+        if (node == null)
+            return;
+
+        var current = mask;
+        var key = (nint)node;
+        var owned = rows.TryGetValue(key, out var saved) && saved.Company != null && saved.Addon == (nint)addon &&
+            (nint)(byte*)node->OriginalTextPointer == saved.Replacement;
+        var alias = company is { Name.Length: > 0 }
+            ? current?.Companies.Find(company.HomeWorld, company.Tag)?.DisplayCompanyName : null;
+
+        if (owned && ReferenceEquals(saved!.Mask, current) && saved.Company == company && !string.IsNullOrEmpty(alias))
+            return;
+        if (current != null && company != null && !string.IsNullOrEmpty(alias))
+        {
+            var input = owned
+                ? MemoryMarshal.CreateReadOnlySpanFromNullTerminated((byte*)saved!.Original)
+                : node->NodeText.AsSpan();
+            if (!input.IsEmpty && CompanyMasks.RewriteName(SeString.Parse(input), company.Name, alias) is { } replacement)
+            {
+                ApplyLabel(addon, node, input, replacement, current, company);
+                return;
+            }
+        }
+
+        if (owned)
+            text.SetLabel(node, (CStringPointer)(byte*)saved!.Original);
+        if (saved?.Company != null)
+            rows.Remove(key);
+    }
+
+    private void RefreshCardWorld(AtkUnitBase* addon, TextMask? current, string name, string world, bool drawing)
+    {
+        // В компоненте 6 файла CharacterCard.uld узел 2 — значок, а узел 3 — подпись мира.
+        var header = addon->GetNodeById(6);
+        var component = header == null || (int)header->Type < 1000 ? null : header->GetComponent();
+        if (component == null)
+            return;
+
+        RefreshVisibleNames(addon, &component->UldManager, static _ => null, depth: 0,
+            allowFormattedName: true, rewrite: caption => current?.RewriteCharaCardWorld(caption, name, world));
+
+        var label = component->GetTextNodeById(3);
+        var image = component->GetNodeById(2);
+        if (image == null || image->Type != NodeType.Image)
+            return;
+
+        var previous = cardWorldIcon;
+        var positionOwned = previous is { } saved && saved.Addon == (nint)addon &&
+            saved.Icon == (nint)image && image->X == saved.AppliedX;
+        var textOwned = label != null && rows.TryGetValue((nint)label, out var row) && row.Addon == (nint)addon &&
+            (nint)(byte*)label->OriginalTextPointer == row.Replacement;
+        if (!textOwned || !image->IsVisible() || image->ParentNode != label->ParentNode ||
+            label->AlignmentType is not (AlignmentType.Right or AlignmentType.TopRight or AlignmentType.BottomRight))
+        {
+            if (positionOwned)
+                image->SetXFloat(previous!.Value.OriginalX);
+            cardWorldIcon = null;
+            return;
+        }
+
+        ushort width = 0, height = 0;
+        label->GetTextDrawSize(&width, &height);
+        if (width == 0 || label->ScaleX <= 0 || image->ScaleX <= 0)
+            return;
+
+        var inset = label->Width - width;
+        const float gap = 2;
+        var x = Math.Max(0, label->X + inset * label->ScaleX - image->Width * image->ScaleX - gap);
+        var originalX = positionOwned ? previous!.Value.OriginalX : image->X;
+        if (image->X != x)
+            image->SetXFloat(x);
+        cardWorldIcon = ((nint)addon, (nint)image, originalX, image->X);
+
+        // Игра может пересчитать экранные координаты только на следующем кадре.
+        var iconRight = image->ScreenX + image->Width * image->Transform.M11;
+        var textLeft = label->ScreenX + inset * label->Transform.M11;
+        if (drawing && iconRight > textLeft && !image->IsDrawDisabled)
+        {
+            image->IsDrawDisabled = true;
+            cardIconHiddenForDraw = true;
+        }
+    }
+
+    private void AfterCharaCardDraw(AddonEvent type, AddonArgs args)
+    {
+        if (cardIconHiddenForDraw && cardWorldIcon is { } state && state.Addon == args.Addon.Address)
+        {
+            ((AtkResNode*)state.Icon)->IsDrawDisabled = false;
+            cardIconHiddenForDraw = false;
         }
     }
 
@@ -778,7 +1017,7 @@ internal sealed unsafe class SocialListMask : IDisposable
     }
 
     private void ApplyLabel(AtkUnitBase* addon, AtkTextNode* node, ReadOnlySpan<byte> input,
-        SeString replacement, TextMask current)
+        SeString replacement, TextMask current, CompanyInfo? company = null)
     {
         var sourcePointer = text.CacheLabel(input.ToArray());
         var replacementPointer = text.CacheLabel(replacement.Encode());
@@ -786,7 +1025,7 @@ internal sealed unsafe class SocialListMask : IDisposable
             return;
 
         text.SetLabel(node, (CStringPointer)(byte*)replacementPointer);
-        rows[(nint)node] = new Row((nint)addon, current, sourcePointer, replacementPointer);
+        rows[(nint)node] = new Row((nint)addon, current, sourcePointer, replacementPointer, company);
     }
 
     internal nint RewriteSetText(AtkUnitBase* addon, AtkTextNode* node, ReadOnlySpan<byte> addonName,
@@ -841,6 +1080,12 @@ internal sealed unsafe class SocialListMask : IDisposable
     private void OnFinalize(AddonEvent type, AddonArgs args)
     {
         var addon = args.Addon.Address;
+        companyHeaders.Remove(addon);
+        if (cardWorldIcon?.Addon == addon)
+        {
+            cardWorldIcon = null;
+            cardIconHiddenForDraw = false;
+        }
         foreach (var item in rows.Where(row => row.Value.Addon == addon).ToArray())
             rows.Remove(item.Key);
     }
@@ -853,10 +1098,13 @@ internal sealed unsafe class SocialListMask : IDisposable
         chat.LogMessage -= OnFriendLog;
         lifecycle.UnregisterListener(AddonEvent.PostRequestedUpdate, OnDraw);
         lifecycle.UnregisterListener(AddonEvent.PreDraw, OnDraw);
+        lifecycle.UnregisterListener(AddonEvent.PostDraw, "CharaCard", AfterCharaCardDraw);
+        lifecycle.UnregisterListener(AddonEvent.PostDraw, CompanyHeaderAddons, AfterCompanyHeaderDraw);
         lifecycle.UnregisterListener(AddonEvent.PreFinalize, OnFinalize);
         mask = null;
         foreach (var name in AddonNames)
             Refresh(gameGui.GetAddonByName<AtkUnitBase>(name));
+        companyHeaders.Clear();
         rows.Clear();
     }
 }
